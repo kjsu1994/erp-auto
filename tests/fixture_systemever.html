@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>SystemEver Mock Shell</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    .shell-header { height: 40px; background: #1e293b; color: #fff; padding: 10px 16px; }
+    iframe { width: 100%; height: 760px; border: none; }
+  </style>
+</head>
+<body>
+  <div class="shell-header">SystemEver ESS회계 (Mock MDI Shell)</div>
+  <iframe id="voucherFrame" srcdoc='
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 12px; font-family: sans-serif; font-size: 12px; }
+    .top-bar { display: flex; gap: 16px; margin-bottom: 10px; align-items: center; }
+    .spread-host { position: relative; border: 1px solid #999; background: #fff; margin-bottom: 12px; overflow: hidden; }
+    canvas { display: block; width: 100%; height: 100%; }
+    .bottom { display: flex; gap: 16px; }
+    .code-help-modal {
+      position: fixed; left: 260px; top: 220px; width: 340px;
+      background: #fff; border: 2px solid #1d4ed8; box-shadow: 0 8px 24px rgba(0,0,0,0.2);
+      padding: 10px; display: none; z-index: 99;
+    }
+    .code-help-modal table { width: 100%; border-collapse: collapse; }
+    .code-help-modal tr { cursor: pointer; }
+    .code-help-modal td, .code-help-modal th { border: 1px solid #ccc; padding: 5px; }
+    .spread-editor { position: fixed; left: -200px; top: 0; width: 120px; height: 20px; opacity: 0.01; }
+  </style>
+</head>
+<body>
+  <div class="top-bar">
+    <span>기표부서: 위성사업</span>
+    <span>기표자: 김진수</span>
+    <label>회계일 <input id="txtAccDate" value="2026-12-01"></label>
+    <button id="btnSave" onclick="window.__SAVE_CLICKED__ = true;">저장</button>
+  </div>
+
+  <!-- Hidden editor/clipboard sink just like GrapeCity SpreadJS -->
+  <textarea id="spreadEditor" class="spread-editor"></textarea>
+
+  <div id="mainSpread" class="spread-host" tabindex="0" style="width: 1120px; height: 220px;">
+    <canvas width="1120" height="220"></canvas>
+  </div>
+
+  <div class="bottom">
+    <div style="width: 480px; border: 1px solid #ddd; padding: 8px;">○ 추가정보</div>
+    <div>
+      <div>○ 관리항목정보</div>
+      <div id="mgmtSpread" class="spread-host" tabindex="0" style="width: 500px; height: 150px;">
+        <canvas width="500" height="150"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div id="codeHelpPopup" class="code-help-modal" role="dialog">
+    <div><strong>프로젝트 코드도움</strong></div>
+    <table>
+      <thead><tr><th>코드</th><th>프로젝트명</th></tr></thead>
+      <tbody>
+        <tr id="chRow1"><td>CKS-26-002</td><td>위성간라우팅_CKS-26-002</td></tr>
+        <tr id="chRow2"><td>DOS-25-001</td><td>광학장비_DOS-25-001</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <script>
+    window.__SAVE_CLICKED__ = false;
+    const editor = document.getElementById("spreadEditor");
+
+    function createMockSpread(hostId, headers, rowCount, colWidth) {
+      const host = document.getElementById(hostId);
+      const data = Array.from({ length: rowCount }, () => Array(headers.length).fill(""));
+      let activeRow = 0, activeCol = 0;
+      const rowHeight = 28, headerHeight = 28;
+
+      const sheet = {
+        _name: hostId,
+        name: () => hostId,
+        getRowCount: (area) => (area === 1 ? 1 : rowCount),
+        getColumnCount: () => headers.length,
+        getText: (r, c, area) => (area === 1 ? (headers[c] || "") : String(data[r]?.[c] ?? "")),
+        getValue: (r, c) => data[r]?.[c] ?? "",
+        setValue: (r, c, v) => { if (data[r]) data[r][c] = String(v ?? ""); },
+        showCell: () => {},
+        setActiveCell: (r, c) => { activeRow = r; activeCol = c; },
+        getCellRect: (r, c) => ({ x: c * colWidth, y: headerHeight + r * rowHeight, width: colWidth, height: rowHeight }),
+        _hitTest: (clientX, clientY) => {
+          const rect = host.getBoundingClientRect();
+          const lx = clientX - rect.left;
+          const ly = clientY - rect.top - headerHeight;
+          const r = Math.floor(ly / rowHeight);
+          const c = Math.floor(lx / colWidth);
+          return { r: Math.max(0, Math.min(rowCount - 1, r)), c: Math.max(0, Math.min(headers.length - 1, c)) };
+        },
+        _getActive: () => ({ r: activeRow, c: activeCol }),
+        _data: data,
+      };
+      const wb = { getActiveSheet: () => sheet, getHost: () => host };
+      host.__wb = wb;
+      host.__sheet = sheet;
+      return { host, wb, sheet };
+    }
+
+    const mainHeaders = ["행번호", "계정과목", "비용구분", "계정세목", "차변금액", "대변금액", "적요", "증빙", "귀속부서", "코스트센터", "거래처"];
+    const main = createMockSpread("mainSpread", mainHeaders, 10, 96);
+    const mgmt = createMockSpread("mgmtSpread", ["관리항목", "관리항목값", "전표행"], 4, 150);
+
+    const mgmtByRow = {};
+    let currentMainRow = 0;
+    let editTarget = null;
+
+    function loadMgmtForRow(r) {
+      currentMainRow = r;
+      if (!mgmtByRow[r]) mgmtByRow[r] = { vendor: "", project: "" };
+      mgmt.sheet.setValue(0, 0, "거래처");
+      mgmt.sheet.setValue(0, 1, mgmtByRow[r].vendor);
+      mgmt.sheet.setValue(1, 0, "프로젝트번호");
+      mgmt.sheet.setValue(1, 1, mgmtByRow[r].project);
+    }
+
+    function openCellEditor(grid, r, c) {
+      editTarget = { grid, r, c };
+      editor.value = "";
+      editor.focus();
+    }
+
+    main.host.addEventListener("click", (e) => {
+      const hit = main.sheet._hitTest(e.clientX, e.clientY);
+      main.sheet.setActiveCell(hit.r, hit.c);
+      editTarget = null;
+      editor.value = "";
+      editor.focus();
+    });
+
+    main.host.addEventListener("dblclick", (e) => {
+      const hit = main.sheet._hitTest(e.clientX, e.clientY);
+      main.sheet.setActiveCell(hit.r, hit.c);
+      if (hit.c === 10) {
+        openCellEditor("main", hit.r, hit.c);
+      } else {
+        loadMgmtForRow(hit.r);
+      }
+    });
+
+    editor.addEventListener("paste", (e) => {
+      const txt = (e.clipboardData || window.clipboardData).getData("text");
+      if (!txt) return;
+      e.preventDefault();
+      const start = main.sheet._getActive();
+      const rows = txt.replace(/\r/g, "").split("\n").filter(Boolean);
+      rows.forEach((line, rOff) => {
+        const cols = line.split("\t");
+        cols.forEach((val, cOff) => {
+          main.sheet.setValue(start.r + rOff, start.c + cOff, val);
+        });
+      });
+      // Simulate SystemEver quirk where vendor column stays blank after paste on row 1
+      main.sheet.setValue(start.r + 1, 10, "");
+    });
+
+    mgmt.host.addEventListener("dblclick", (e) => {
+      const hit = mgmt.sheet._hitTest(e.clientX, e.clientY);
+      mgmt.sheet.setActiveCell(hit.r, hit.c);
+      openCellEditor("mgmt", hit.r, hit.c);
+    });
+
+    editor.addEventListener("keydown", (e) => {
+      if (!editTarget || e.key !== "Enter") return;
+      e.preventDefault();
+      const val = editor.value.trim();
+      if (editTarget.grid === "main") {
+        main.sheet.setValue(editTarget.r, editTarget.c, val);
+        editTarget = null;
+      } else if (editTarget.grid === "mgmt") {
+        if (editTarget.r === 0) {
+          mgmtByRow[currentMainRow].vendor = val;
+          mgmt.sheet.setValue(0, 1, val);
+          editTarget = null;
+        } else if (editTarget.r === 1) {
+          document.getElementById("codeHelpPopup").style.display = "block";
+        }
+      }
+    });
+
+    document.querySelectorAll("#codeHelpPopup tbody tr").forEach((tr) => {
+      tr.addEventListener("dblclick", () => {
+        const display = tr.children[1].textContent;
+        mgmtByRow[currentMainRow].project = display;
+        mgmt.sheet.setValue(1, 1, display);
+        document.getElementById("codeHelpPopup").style.display = "none";
+        editTarget = null;
+      });
+    });
+
+    window.__MGMT_BY_ROW__ = mgmtByRow;
+    window.GC = {
+      Spread: {
+        Sheets: {
+          SheetArea: { colHeader: 1 },
+          findControl: (el) => el?.__wb || null,
+        },
+      },
+    };
+  </script>
+</body>
+</html>
+  '></iframe>
+</body>
+</html>

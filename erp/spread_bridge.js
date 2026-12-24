@@ -1,0 +1,474 @@
+(() => {
+  "use strict";
+
+  const ALIASES = {
+    lineNo: ["행번호", "행번", "순번", "no"],
+    account: ["계정과목", "계정명", "계정코드", "계정"],
+    costType: ["비용구분", "원가구분"],
+    subAccount: ["계정세목", "세목"],
+    debit: ["차변금액", "차변"],
+    credit: ["대변금액", "대변"],
+    description: ["적요", "내용"],
+    evidence: ["증빙", "증빙구분"],
+    department: ["귀속부서", "부서"],
+    costCenter: ["코스트센터", "프로젝트코드", "원가부문"],
+    vendor: ["거래처", "거래처명", "사원", "대상자"],
+    mgmtItem: ["관리항목"],
+    mgmtValue: ["관리항목값", "관리항목내용", "항목값"],
+  };
+
+  const normalize = (val) =>
+    String(val ?? "")
+      .normalize("NFKC")
+      .replace(/[\s_()\[\]{}·.\-\/]/g, "")
+      .toLowerCase();
+
+  function cellText(sheet, row, col, area) {
+    try {
+      if (area !== undefined && typeof sheet.getText === "function") {
+        return String(sheet.getText(row, col, area) ?? "");
+      }
+      if (typeof sheet.getText === "function") {
+        const t = sheet.getText(row, col);
+        if (t !== null && t !== undefined && String(t) !== "") return String(t);
+      }
+      if (typeof sheet.getValue === "function") {
+        return String(sheet.getValue(row, col) ?? "");
+      }
+    } catch {
+      // ignore
+    }
+    return "";
+  }
+
+  function isVisible(el) {
+    if (!el || !(el instanceof Element)) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity || 1) === 0) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 10 && r.height > 10;
+  }
+
+  function collectSpreadInstances() {
+    const sheetsApi = window.GC?.Spread?.Sheets;
+    if (!sheetsApi?.findControl) return [];
+
+    const hostCandidates = new Set();
+    document.querySelectorAll("canvas").forEach((canvas) => {
+      let cur = canvas;
+      for (let d = 0; cur && d < 7; d += 1) {
+        hostCandidates.add(cur);
+        cur = cur.parentElement;
+      }
+    });
+    document
+      .querySelectorAll("[id*='spread' i], [class*='spread' i], [id*='sheet' i], [class*='gc-' i], [gcuielement]")
+      .forEach((el) => hostCandidates.add(el));
+
+    const results = [];
+    const seen = new Set();
+    for (const host of hostCandidates) {
+      try {
+        const wb = sheetsApi.findControl(host);
+        if (!wb || typeof wb.getActiveSheet !== "function" || seen.has(wb)) continue;
+        seen.add(wb);
+        const realHost = (typeof wb.getHost === "function" ? wb.getHost() : null) || host;
+        if (!isVisible(realHost)) continue;
+        results.push({ workbook: wb, host: realHost });
+      } catch {
+        // non-host element
+      }
+    }
+    return results;
+  }
+
+  function mapHeaders(sheet) {
+    const colHeaderArea = window.GC?.Spread?.Sheets?.SheetArea?.colHeader;
+    const colCount = Math.min(Number(sheet.getColumnCount?.() || 0), 80);
+    const rowCount = Math.min(Number(sheet.getRowCount?.() || 0), 500);
+
+    const headerRowCandidates = [{ headerRow: -1, values: [] }];
+    for (let c = 0; c < colCount; c += 1) {
+      // Check multi-row column headers (last row of colHeader often holds leaf label)
+      const chRows = Number(sheet.getRowCount?.(colHeaderArea) || 1);
+      let label = "";
+      for (let hr = chRows - 1; hr >= 0; hr -= 1) {
+        const t = cellText(sheet, hr, c, colHeaderArea).trim();
+        if (t) {
+          label = t;
+          break;
+        }
+      }
+      headerRowCandidates[0].values.push(label);
+    }
+
+    for (let r = 0; r < Math.min(rowCount, 5); r += 1) {
+      const vals = [];
+      for (let c = 0; c < colCount; c += 1) vals.push(cellText(sheet, r, c).trim());
+      headerRowCandidates.push({ headerRow: r, values: vals });
+    }
+
+    let best = { headerRow: -1, headers: [], map: {}, score: -1 };
+    for (const cand of headerRowCandidates) {
+      const map = {};
+      for (let c = 0; c < cand.values.length; c += 1) {
+        const norm = normalize(cand.values[c]);
+        if (!norm) continue;
+        for (const [key, list] of Object.entries(ALIASES)) {
+          if (map[key] !== undefined) continue;
+          if (list.some((alias) => norm === normalize(alias) || norm.includes(normalize(alias)))) {
+            map[key] = c;
+          }
+        }
+      }
+      const score = Object.keys(map).length;
+      if (score > best.score) {
+        best = { headerRow: cand.headerRow, headers: cand.values, map, score };
+      }
+    }
+    return { ...best, rowCount, colCount };
+  }
+
+  function classifyGrid(headerInfo, host) {
+    const hostId = String(host?.id || "");
+    if (hostId === "queryListArea_c") return "code_help";
+    if (hostId === "SS_Rem_c") return "management";
+    if (hostId === "SS_Row_c") return "main_voucher";
+
+    const m = headerInfo.map;
+    if (m.account !== undefined && m.debit !== undefined && m.credit !== undefined) {
+      return "main_voucher";
+    }
+    const normHeaders = headerInfo.headers.map(normalize);
+    if (normHeaders.some((h) => h === "관리항목코드" || h === "거래처코드" || h === "개인코드")) {
+      return "code_help";
+    }
+    if (normHeaders.includes("관리항목") && normHeaders.includes("관리항목값")) {
+      return "management";
+    }
+    const joined = normHeaders.join("|");
+    if (joined.includes(normalize("프로젝트")) || joined.includes(normalize("거래처")) || joined.includes(normalize("코드"))) {
+      return "code_help";
+    }
+    return "other";
+  }
+
+  function describeInstances() {
+    const instances = collectSpreadInstances();
+    return instances.map(({ workbook, host }, index) => {
+      const sheet = workbook.getActiveSheet();
+      const info = mapHeaders(sheet);
+      const role = classifyGrid(info, host);
+      const rect = host.getBoundingClientRect();
+      const sampleRows = [];
+      const startR = Math.max(info.headerRow + 1, 0);
+      const maxR = Math.min(info.rowCount, startR + 12);
+      for (let r = startR; r < maxR; r += 1) {
+        const rowVals = [];
+        for (let c = 0; c < Math.min(info.colCount, 20); c += 1) {
+          rowVals.push(cellText(sheet, r, c).trim());
+        }
+        if (rowVals.some(Boolean)) {
+          sampleRows.push({ row: r, cells: rowVals });
+        }
+      }
+      return {
+        index,
+        role,
+        sheetName: String(sheet.name?.() || ""),
+        rowCount: info.rowCount,
+        colCount: info.colCount,
+        headerRow: info.headerRow,
+        headers: info.headers,
+        headerMap: info.map,
+        hostId: host.id || "",
+        hostRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        sampleRows,
+      };
+    });
+  }
+
+  function getCellRectInFrame(gridIndex, row, col) {
+    const instances = collectSpreadInstances();
+    const target = instances[gridIndex];
+    if (!target) return null;
+    const { workbook, host } = target;
+    const sheet = workbook.getActiveSheet();
+    try {
+      const VP = window.GC?.Spread?.Sheets?.VerticalPosition;
+      const HP = window.GC?.Spread?.Sheets?.HorizontalPosition;
+      if (typeof sheet.showCell === "function") {
+        sheet.showCell(row, col, VP ? VP.nearest : 2, HP ? HP.nearest : 2);
+      }
+      if (typeof sheet.setActiveCell === "function") {
+        sheet.setActiveCell(row, col);
+      }
+    } catch {
+      // ignore scroll errors
+    }
+    const hostRect = host.getBoundingClientRect();
+    let cellRect = null;
+    try {
+      cellRect = sheet.getCellRect(row, col);
+    } catch {
+      cellRect = null;
+    }
+    if (!cellRect || cellRect.width <= 0 || cellRect.height <= 0) {
+      return null;
+    }
+    return {
+      x: hostRect.left + cellRect.x,
+      y: hostRect.top + cellRect.y,
+      width: cellRect.width,
+      height: cellRect.height,
+      centerX: hostRect.left + cellRect.x + cellRect.width / 2,
+      centerY: hostRect.top + cellRect.y + cellRect.height / 2,
+    };
+  }
+
+  function readRows(gridIndex, startRow, count) {
+    const instances = collectSpreadInstances();
+    const target = instances[gridIndex];
+    if (!target) return [];
+    const sheet = target.workbook.getActiveSheet();
+    const colCount = Math.min(Number(sheet.getColumnCount?.() || 0), 30);
+    const maxRows = Number(sheet.getRowCount?.() || 0);
+    const out = [];
+    for (let r = startRow; r < Math.min(startRow + count, maxRows); r += 1) {
+      const cells = [];
+      for (let c = 0; c < colCount; c += 1) {
+        cells.push(cellText(sheet, r, c).trim());
+      }
+      out.push({ row: r, cells });
+    }
+    return out;
+  }
+
+  function readIdentity() {
+    let dept = "";
+    let emp = "";
+    const deptEl = document.querySelector("#txtRegDeptName_txt, input[name='txtRegDeptName_txt'], [fieldname='RegDeptName'] input");
+    const empEl = document.querySelector("#txtRegEmpName_txt, input[name='txtRegEmpName_txt'], [fieldname='RegEmpName'] input");
+    if (deptEl?.value) dept = String(deptEl.value).trim();
+    if (empEl?.value) emp = String(empEl.value).trim();
+
+    if (!dept || !emp) {
+      const text = String(document.body?.innerText || "").replace(/\u00a0/g, " ");
+      const deptMatch = text.match(/기표부서\s*[:：]\s*([^\s\n|]+)/);
+      const empMatch = text.match(/기표자\s*[:：]\s*([^\s\n|]+)/);
+      if (!dept && deptMatch) dept = deptMatch[1].trim();
+      if (!emp && empMatch) emp = empMatch[1].trim();
+    }
+    return { departmentName: dept, employeeName: emp };
+  }
+
+  function findAccountingDateRect() {
+    const isDateInput = (el) =>
+      el &&
+      el.matches?.("input:not([type=hidden]):not([type=password]):not([disabled])") &&
+      isVisible(el);
+
+    // 1) Explicit metadata or ID
+    for (const sel of [
+      "[caption*='회계일'] input",
+      "[fieldname*='AccDate' i] input",
+      "[fieldname*='SlipDate' i] input",
+      "input[id*='AccDate' i]",
+      "input[name*='AccDate' i]",
+    ]) {
+      const el = document.querySelector(sel);
+      if (isDateInput(el)) {
+        const r = el.getBoundingClientRect();
+        return { found: true, value: el.value || "", centerX: r.left + r.width / 2, centerY: r.top + r.height / 2, id: el.id || "" };
+      }
+    }
+
+    // 2) Label / nearby text "회계일"
+    const nodes = [...document.querySelectorAll("label, th, td, span, div")];
+    for (const node of nodes) {
+      const own = [...node.childNodes]
+        .filter((n) => n.nodeType === Node.TEXT_NODE)
+        .map((n) => n.textContent)
+        .join(" ")
+        .trim();
+      if (!own || !normalize(own).includes("회계일")) continue;
+      if (!isVisible(node)) continue;
+      const candidates = [
+        node.nextElementSibling,
+        node.nextElementSibling?.querySelector?.("input"),
+        node.parentElement?.querySelector?.("input"),
+        node.closest("tr, .row, .form-row, td, div")?.querySelector?.("input"),
+      ].filter(Boolean);
+      for (const c of candidates) {
+        if (isDateInput(c)) {
+          const r = c.getBoundingClientRect();
+          return { found: true, value: c.value || "", centerX: r.left + r.width / 2, centerY: r.top + r.height / 2, id: c.id || "" };
+        }
+      }
+    }
+    return { found: false };
+  }
+
+  function findCodeHelpModal() {
+    // Detect SystemEver code-help modal (e.g. "계정관리항목값", "거래처") with search input & optional "적용" button
+    const buttons = [...document.querySelectorAll("button, a, input[type=button]")]
+      .filter((el) => isVisible(el) && normalize(el.textContent || el.value) === "적용");
+
+    for (const applyBtn of buttons) {
+      let container = applyBtn.parentElement;
+      for (let d = 0; container && d < 8; d += 1) {
+        const textInputs = [...container.querySelectorAll("input[type=text], input:not([type])")]
+          .filter((inp) => isVisible(inp) && !inp.readOnly && !inp.disabled);
+        if (textInputs.length > 0) {
+          const inp = textInputs[0];
+          const ir = inp.getBoundingClientRect();
+          const ar = applyBtn.getBoundingClientRect();
+          // Also check for search icon button next to the input
+          let searchRect = null;
+          const srch = [...container.querySelectorAll("button, a")]
+            .find((b) => isVisible(b) && b !== applyBtn && b.getBoundingClientRect().top <= ir.bottom + 15 && b.getBoundingClientRect().left >= ir.right - 5 && b.getBoundingClientRect().width <= 60);
+          if (srch) {
+            const sr = srch.getBoundingClientRect();
+            searchRect = { centerX: sr.left + sr.width / 2, centerY: sr.top + sr.height / 2 };
+          }
+          return {
+            found: true,
+            inputValue: inp.value || "",
+            inputRect: { centerX: ir.left + ir.width / 2, centerY: ir.top + ir.height / 2 },
+            applyRect: { centerX: ar.left + ar.width / 2, centerY: ar.top + ar.height / 2 },
+            searchRect,
+          };
+        }
+        container = container.parentElement;
+      }
+    }
+    return { found: false };
+  }
+
+  function findCodeHelpTarget(queryText) {
+    const normQ = normalize(queryText);
+    if (!normQ) return null;
+
+    // 1) Check visible SpreadJS code_help/other grids (often rendered inside modal/popup layer)
+    const instances = collectSpreadInstances();
+    for (let i = instances.length - 1; i >= 0; i -= 1) {
+      const { workbook, host } = instances[i];
+      const sheet = workbook.getActiveSheet();
+      const info = mapHeaders(sheet);
+      const role = classifyGrid(info, host);
+      if (role === "main_voucher" || role === "management") continue;
+      const startR = Math.max(info.headerRow + 1, 0);
+      const maxR = Math.min(info.rowCount, startR + 100);
+      for (let r = startR; r < maxR; r += 1) {
+        const rowTexts = [];
+        let matchCol = -1;
+        const maxCols = Math.min(info.colCount, 12);
+        for (let c = 0; c < maxCols; c += 1) {
+          const txt = cellText(sheet, r, c).trim();
+          rowTexts.push(txt);
+          if (matchCol < 0 && normalize(txt).includes(normQ)) matchCol = c;
+        }
+        const joined = normalize(rowTexts.join(" "));
+        if (joined.includes(normQ)) {
+          // Try the matched column first, then any visible column (skip hidden code columns!)
+          const colTryOrder = [];
+          if (matchCol >= 0) colTryOrder.push(matchCol);
+          for (let c = 0; c < maxCols; c += 1) {
+            if (c !== matchCol) colTryOrder.push(c);
+          }
+          for (const c of colTryOrder) {
+            const rect = getCellRectInFrame(i, r, c);
+            if (rect && rect.width > 5 && rect.height > 5) {
+              return {
+                kind: "spread",
+                gridIndex: i,
+                row: r,
+                col: c,
+                rowTexts,
+                centerX: rect.centerX,
+                centerY: rect.centerY,
+              };
+            }
+          }
+        }
+      }
+    }
+
+    // 2) Check visible HTML table / list popup items
+    const containers = document.querySelectorAll(
+      "[role=dialog], .ui-dialog, .modal, .popup, [class*='popup' i], [class*='dialog' i], [class*='layer' i], [class*='dropdown' i], [class*='autocomplete' i]"
+    );
+    for (const container of containers) {
+      if (!isVisible(container)) continue;
+      const rows = container.querySelectorAll("tr, li, [role=option], [role=row]");
+      for (const row of rows) {
+        if (!isVisible(row)) continue;
+        const txt = String(row.textContent || "").trim();
+        if (normalize(txt).includes(normQ)) {
+          const r = row.getBoundingClientRect();
+          return {
+            kind: "dom",
+            text: txt.slice(0, 120),
+            centerX: r.left + r.width / 2,
+            centerY: r.top + r.height / 2,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  function copyTextViaTextarea(text) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function dispatchPasteEvent(gridIndex, text) {
+    try {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      const evt = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt,
+      });
+      const instances = collectSpreadInstances();
+      const target = document.activeElement && document.activeElement !== document.body
+        ? document.activeElement
+        : instances[gridIndex]?.host || document.body;
+      target.dispatchEvent(evt);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  window.__IMT_SPREAD__ = {
+    describeInstances,
+    getCellRectInFrame,
+    readRows,
+    readIdentity,
+    findAccountingDateRect,
+    findCodeHelpModal,
+    findCodeHelpTarget,
+    copyTextViaTextarea,
+    dispatchPasteEvent,
+  };
+  return true;
+})();

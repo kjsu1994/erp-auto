@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>출장정산서</title>
+  <style>
+    @page { size: A4 portrait; margin: 14mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "Malgun Gothic", "맑은 고딕", sans-serif;
+      color: #000;
+      margin: 0;
+      padding: 0;
+      font-size: 10.5pt;
+    }
+    .title {
+      text-align: center;
+      font-size: 20pt;
+      font-weight: 700;
+      letter-spacing: 6px;
+      margin: 8px 0 20px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+    th, td {
+      border: 1px solid #222;
+      padding: 6.5px 10px;
+      vertical-align: middle;
+      word-break: keep-all;
+      overflow-wrap: break-word;
+    }
+    th {
+      background: #f5f5f5;
+      font-weight: 600;
+      text-align: center;
+      white-space: nowrap;
+      letter-spacing: 1px;
+    }
+    .money {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      padding-right: 12px;
+    }
+    .center { text-align: center; }
+    .result-cell {
+      height: 150px;
+      vertical-align: top;
+      white-space: pre-wrap;
+      line-height: 1.5;
+      padding: 10px 12px;
+    }
+    .sum-row th, .sum-row td {
+      font-weight: 700;
+      background: #fafafa;
+      border-top: 2px solid #222;
+    }
+    .meta-footer {
+      margin-top: 16px;
+      font-size: 9pt;
+      color: #444;
+      display: flex;
+      justify-content: space-between;
+    }
+  </style>
+</head>
+<body>
+  <div class="title">출장정산서</div>
+  <table>
+    <colgroup>
+      <col style="width: 21%">
+      <col style="width: 29%">
+      <col style="width: 15%">
+      <col style="width: 35%">
+    </colgroup>
+    <tr>
+      <th>출 장 기 간</th>
+      <td class="center">{{ calc.period_text }}</td>
+      <th>출 장 지</th>
+      <td class="center">{{ draft.destination }}</td>
+    </tr>
+    <tr>
+      <th>프 로 젝 트 명</th>
+      <td colspan="3">{{ draft.project_name }}</td>
+    </tr>
+    <tr>
+      <th>프로젝트코드</th>
+      <td colspan="3">{{ draft.project_code }}</td>
+    </tr>
+    <tr>
+      <th>출 발 시 간</th>
+      <td class="center">{{ departure_str }}</td>
+      <th>도착시간</th>
+      <td class="center">{{ arrival_str }}</td>
+    </tr>
+    <tr>
+      <th>출 장 결 과</th>
+      <td colspan="3" class="result-cell">{{ draft.result }}</td>
+    </tr>
+    <tr>
+      <th>유 류 대</th>
+      <td class="money">{{ fmt_money(calc.fuel_cost) }}</td>
+      <th>내 역</th>
+      <td>{{ calc.fuel_detail }}</td>
+    </tr>
+    <tr>
+      <th>교 통 비</th>
+      <td class="money">{{ fmt_money(calc.transit_cost) }}</td>
+      <th>내 역</th>
+      <td>{{ calc.transit_detail }}</td>
+    </tr>
+    <tr>
+      <th>식 대</th>
+      <td class="money">{{ fmt_money(calc.meal_cost) }}</td>
+      <th>내 역</th>
+      <td>{{ calc.meal_detail }}</td>
+    </tr>
+    <tr>
+      <th>통 행 료</th>
+      <td class="money">{{ fmt_money(calc.toll_cost) }}</td>
+      <th>내 역</th>
+      <td>{{ calc.toll_detail }}</td>
+    </tr>
+    <tr>
+      <th>숙 박 비</th>
+      <td class="money">{{ fmt_money(calc.accommodation_cost) }}</td>
+      <th>내 역</th>
+      <td>{{ calc.accommodation_detail }}</td>
+    </tr>
+    <tr>
+      <th>활 동 비</th>
+      <td class="money">{{ fmt_money(calc.activity_cost) }}</td>
+      <th>내 역</th>
+      <td>{{ calc.activity_detail }}</td>
+    </tr>
+    <tr>
+      <th>차량감가상각비</th>
+      <td class="money">{{ fmt_money(calc.depreciation_cost) }}</td>
+      <th>내 역</th>
+      <td>{{ calc.depreciation_detail }}</td>
+    </tr>
+    <tr>
+      <th>기 타</th>
+      <td class="money">{{ fmt_money(calc.other_cost) }}</td>
+      <th>내 역</th>
+      <td>{{ calc.other_detail }}</td>
+    </tr>
+    <tr class="sum-row">
+      <th>합 계</th>
+      <td class="money">{{ "{:,}".format(calc.total_amount) }}</td>
+      <th>일 금</th>
+      <td class="center">{{ calc.total_text }}</td>
+    </tr>
+  </table>
+  <div class="meta-footer">
+    <span>작성자: {{ draft.employee_name }} ({{ draft.department_name }})</span>
+    <span>미지급비용(개인카드): {{ "{:,}".format(calc.personal_card_credit) }}원 / 미지급비용(식대외): {{ "{:,}".format(calc.other_credit) }}원</span>
+  </div>
+</body>
+</html>

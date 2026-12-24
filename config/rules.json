@@ -1,0 +1,16 @@
+{
+  "fuel_efficiency": {
+    "휘발유·경유": 9,
+    "가스": 7,
+    "전기": 5
+  },
+  "accommodation": {
+    "서울·경기": 70000,
+    "기타지역": 60000
+  },
+  "activity_base": 18000,
+  "lunch_allowance": 12000,
+  "extra_support": 5000,
+  "fieldwork_meal": 12000,
+  "depreciation_per_km": 70
+}
