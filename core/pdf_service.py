@@ -32,6 +32,16 @@ def format_money(val: int) -> str:
     return "-" if val == 0 else f"{val:,}"
 
 
+def build_pdf_base_name(draft: SettlementDraft) -> str:
+    kind_kr = "출장정산서" if draft.kind == "business_trip" else "외근정산서"
+    date_part = (
+        f"{draft.start_date:%Y-%m-%d}"
+        if draft.start_date == draft.end_date
+        else f"{draft.start_date:%Y-%m-%d}~{draft.end_date:%Y-%m-%d}"
+    )
+    return sanitize_filename(f"{kind_kr}_{date_part}")
+
+
 def render_settlement_html(draft: SettlementDraft, calc: SettlementCalculation) -> str:
     template_name = (
         "settlement_trip.html" if draft.kind == "business_trip" else "settlement_fieldwork.html"
@@ -40,6 +50,7 @@ def render_settlement_html(draft: SettlementDraft, calc: SettlementCalculation) 
     return template.render(
         draft=draft,
         calc=calc,
+        pdf_title=build_pdf_base_name(draft),
         departure_str=format_time_hhmm(draft.departure_time),
         arrival_str=format_time_hhmm(draft.arrival_time),
         fmt_money=format_money,
@@ -113,16 +124,7 @@ def build_output_paths(
 ) -> tuple[Path, Path]:
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    kind_kr = "출장정산서" if draft.kind == "business_trip" else "외근정산서"
-    code = sanitize_filename(draft.project_code or "NO_CODE")
-    proj = sanitize_filename(draft.project_name or kind_kr)[:30]
-    date_part = (
-        f"{draft.start_date:%Y-%m-%d}"
-        if draft.start_date == draft.end_date
-        else f"{draft.start_date:%Y-%m-%d}~{draft.end_date:%Y-%m-%d}"
-    )
-
-    base_name = sanitize_filename(f"{kind_kr}_{date_part}_{code}_{proj}")
+    base_name = build_pdf_base_name(draft)
     settlement_path = out_dir / f"{base_name}.pdf"
     bundle_path = out_dir / f"{base_name}_증빙통합.pdf"
 

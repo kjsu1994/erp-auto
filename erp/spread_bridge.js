@@ -246,6 +246,48 @@
     return out;
   }
 
+  function readInternalCodes(gridIndex, startRow, count) {
+    const instances = collectSpreadInstances();
+    const target = instances[gridIndex];
+    if (!target) return { hasInternalColumns: false, columnMap: {}, rows: [] };
+    const sheet = target.workbook.getActiveSheet();
+    const colHeaderArea = window.GC?.Spread?.Sheets?.SheetArea?.colHeader;
+    const colCount = Math.min(Number(sheet.getColumnCount?.() || 0), 100);
+    const maxRows = Number(sheet.getRowCount?.() || 0);
+
+    const targets = {
+      account: "계정과목내부코드",
+      costType: "비용구분내부코드",
+      subAccount: "계정세목내부코드",
+      vendor: "거래처내부코드",
+      evidence: "증빙내부코드",
+      department: "귀속부서내부코드",
+      costCenter: "코스트센터내부코드",
+      mgmtValue: "관리항목값내부코드",
+    };
+    const columnMap = {};
+    for (let c = 0; c < colCount; c += 1) {
+      const h = normalize(cellText(sheet, 0, c, colHeaderArea));
+      for (const [key, label] of Object.entries(targets)) {
+        if (columnMap[key] === undefined && h === normalize(label)) {
+          columnMap[key] = c;
+        }
+      }
+    }
+    const hasInternalColumns = Object.keys(columnMap).length > 0;
+    const rows = [];
+    if (hasInternalColumns) {
+      for (let r = startRow; r < Math.min(startRow + count, maxRows); r += 1) {
+        const codes = {};
+        for (const [key, col] of Object.entries(columnMap)) {
+          codes[key] = cellText(sheet, r, col).trim();
+        }
+        rows.push({ row: r, codes });
+      }
+    }
+    return { hasInternalColumns, columnMap, rows };
+  }
+
   function readIdentity() {
     let dept = "";
     let emp = "";
@@ -333,8 +375,11 @@
             const sr = srch.getBoundingClientRect();
             searchRect = { centerX: sr.left + sr.width / 2, centerY: sr.top + sr.height / 2 };
           }
+          const titleEl = container.querySelector("#codeHelpSheetTitle, .txtTitle, h1, h2, h3");
+          const title = String(titleEl?.textContent || "").trim();
           return {
             found: true,
+            title,
             inputValue: inp.value || "",
             inputRect: { centerX: ir.left + ir.width / 2, centerY: ir.top + ir.height / 2 },
             applyRect: { centerX: ar.left + ar.width / 2, centerY: ar.top + ar.height / 2 },
@@ -345,6 +390,16 @@
       }
     }
     return { found: false };
+  }
+
+  function isExactCodeMatch(rawText, rawQuery) {
+    const t = String(rawText || "").trim().toLowerCase();
+    const q = String(rawQuery || "").trim().toLowerCase();
+    if (!t || !q) return false;
+    if (t === q) return true;
+    // Matches "..._CKS-26-002" or "(CKS-26-002)" or standalone token
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(^|[\\s_(\\[\\/:])${escaped}($|[\\s_)\\]\\/:])`, "i").test(t);
   }
 
   function findCodeHelpTarget(queryText) {
@@ -361,18 +416,27 @@
       if (role === "main_voucher" || role === "management") continue;
       const startR = Math.max(info.headerRow + 1, 0);
       const maxR = Math.min(info.rowCount, startR + 100);
+      const exactHits = [];
+      const partialHits = [];
       for (let r = startR; r < maxR; r += 1) {
         const rowTexts = [];
         let matchCol = -1;
+        let isExact = false;
         const maxCols = Math.min(info.colCount, 12);
         for (let c = 0; c < maxCols; c += 1) {
           const txt = cellText(sheet, r, c).trim();
           rowTexts.push(txt);
-          if (matchCol < 0 && normalize(txt).includes(normQ)) matchCol = c;
+          if (txt) {
+            if (isExactCodeMatch(txt, queryText)) {
+              isExact = true;
+              if (matchCol < 0) matchCol = c;
+            } else if (matchCol < 0 && normalize(txt).includes(normQ)) {
+              matchCol = c;
+            }
+          }
         }
         const joined = normalize(rowTexts.join(" "));
         if (joined.includes(normQ)) {
-          // Try the matched column first, then any visible column (skip hidden code columns!)
           const colTryOrder = [];
           if (matchCol >= 0) colTryOrder.push(matchCol);
           for (let c = 0; c < maxCols; c += 1) {
@@ -381,18 +445,45 @@
           for (const c of colTryOrder) {
             const rect = getCellRectInFrame(i, r, c);
             if (rect && rect.width > 5 && rect.height > 5) {
-              return {
+              const display = rowTexts[c] || rowTexts.find(Boolean) || "";
+              const hitObj = {
                 kind: "spread",
                 gridIndex: i,
                 row: r,
                 col: c,
+                display,
                 rowTexts,
                 centerX: rect.centerX,
                 centerY: rect.centerY,
               };
+              if (isExact) exactHits.push(hitObj);
+              else partialHits.push(hitObj);
+              break;
             }
           }
         }
+      }
+      if (exactHits.length === 1) {
+        return { ...exactHits[0], ambiguous: false, matchCount: 1, candidates: [exactHits[0].display] };
+      }
+      if (exactHits.length > 1) {
+        return {
+          ...exactHits[0],
+          ambiguous: true,
+          matchCount: exactHits.length,
+          candidates: exactHits.slice(0, 6).map((h) => h.display),
+        };
+      }
+      if (partialHits.length === 1) {
+        return { ...partialHits[0], ambiguous: false, matchCount: 1, candidates: [partialHits[0].display] };
+      }
+      if (partialHits.length > 1) {
+        return {
+          ...partialHits[0],
+          ambiguous: true,
+          matchCount: partialHits.length,
+          candidates: partialHits.slice(0, 6).map((h) => h.display),
+        };
       }
     }
 
@@ -403,18 +494,39 @@
     for (const container of containers) {
       if (!isVisible(container)) continue;
       const rows = container.querySelectorAll("tr, li, [role=option], [role=row]");
+      const exactHits = [];
+      const partialHits = [];
       for (const row of rows) {
         if (!isVisible(row)) continue;
         const txt = String(row.textContent || "").trim();
         if (normalize(txt).includes(normQ)) {
           const r = row.getBoundingClientRect();
-          return {
+          const hitObj = {
             kind: "dom",
+            display: txt.slice(0, 120),
             text: txt.slice(0, 120),
             centerX: r.left + r.width / 2,
             centerY: r.top + r.height / 2,
           };
+          if (isExactCodeMatch(txt, queryText)) exactHits.push(hitObj);
+          else partialHits.push(hitObj);
         }
+      }
+      if (exactHits.length >= 1) {
+        return {
+          ...exactHits[0],
+          ambiguous: exactHits.length > 1,
+          matchCount: exactHits.length,
+          candidates: exactHits.slice(0, 6).map((h) => h.display),
+        };
+      }
+      if (partialHits.length >= 1) {
+        return {
+          ...partialHits[0],
+          ambiguous: partialHits.length > 1,
+          matchCount: partialHits.length,
+          candidates: partialHits.slice(0, 6).map((h) => h.display),
+        };
       }
     }
     return null;
@@ -463,6 +575,7 @@
     describeInstances,
     getCellRectInFrame,
     readRows,
+    readInternalCodes,
     readIdentity,
     findAccountingDateRect,
     findCodeHelpModal,

@@ -9,7 +9,116 @@ const state = {
   recentProjects: [],
   calcTimer: null,
   busy: false,
+  erpReady: false,
+  pdfGenerated: false,
+  erpFillState: "pending", // pending | ok | error
+  fixFieldId: "",
 };
+
+function updateStepper() {
+  const s1 = $("stepPill1"), st1 = $("stepState1");
+  const s2 = $("stepPill2"), st2 = $("stepState2");
+  const s3 = $("stepPill3"), st3 = $("stepState3");
+
+  s1.className = `step-pill ${state.erpReady ? "done" : "active"}`;
+  st1.textContent = state.erpReady ? "연결됨" : "로그인·전표입력 대기";
+
+  const hasReq = Boolean(
+    $("employeeName").value.trim() &&
+    $("departmentName").value.trim() &&
+    $("projectCode").value.trim() &&
+    (state.lastCalc?.total_amount || 0) > 0
+  );
+  if (hasReq && state.pdfGenerated) {
+    s2.className = "step-pill done";
+    st2.textContent = "입력·PDF 완료";
+  } else if (hasReq) {
+    s2.className = "step-pill done";
+    st2.textContent = "입력 준비됨";
+  } else {
+    s2.className = `step-pill ${state.erpReady ? "active" : ""}`;
+    st2.textContent = "내용 입력";
+  }
+
+  if (state.erpFillState === "ok") {
+    s3.className = "step-pill done";
+    st3.textContent = "입력 완료 · 확인 후 저장";
+  } else if (state.erpFillState === "error") {
+    s3.className = "step-pill error";
+    st3.textContent = "코드 확인 필요";
+  } else {
+    s3.className = `step-pill ${state.erpReady && hasReq ? "active" : ""}`;
+    st3.textContent = state.erpReady && hasReq ? "실행 준비됨" : "대기";
+  }
+}
+
+function clearFieldErrors() {
+  ["employeeName", "departmentName", "projectCode", "destination", "result"].forEach((id) => {
+    $(id)?.classList.remove("field-error");
+  });
+  state.fixFieldId = "";
+}
+
+function highlightInvalidFields(fieldIds) {
+  clearFieldErrors();
+  const list = fieldIds || [];
+  list.forEach((id) => $(id)?.classList.add("field-error"));
+  if (list.length) state.fixFieldId = list[0];
+}
+
+function extractProjectCodeFromCandidate(text) {
+  const match = String(text || "").match(/[A-Z0-9]{2,}(?:-[A-Z0-9]{2,}){1,4}/i);
+  return match ? match[0] : String(text || "").trim();
+}
+
+function showErpAlert(title, body, invalidFields = [], candidates = []) {
+  const box = $("erpAlertBox");
+  $("erpAlertTitle").textContent = title;
+  $("erpAlertBody").textContent = body;
+  highlightInvalidFields(invalidFields);
+
+  const fixBtn = $("btnFixField");
+  if (state.fixFieldId) {
+    const labelMap = {
+      projectCode: "프로젝트 코드 바로 수정",
+      departmentName: "귀속부서 바로 수정",
+      employeeName: "이름 바로 수정",
+    };
+    fixBtn.textContent = labelMap[state.fixFieldId] || "해당 항목 수정하기";
+    fixBtn.classList.remove("hidden");
+  } else {
+    fixBtn.classList.add("hidden");
+  }
+
+  const chipsWrap = $("erpCandidateChips");
+  chipsWrap.innerHTML = "";
+  if (candidates && candidates.length) {
+    candidates.forEach((cand) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.textContent = cand;
+      btn.title = "클릭하면 프로젝트 코드에 자동 반영됩니다";
+      btn.onclick = () => {
+        $("projectCode").value = extractProjectCodeFromCandidate(cand);
+        clearFieldErrors();
+        box.classList.add("hidden");
+        scheduleCalculate();
+        $("projectCode").focus();
+      };
+      chipsWrap.appendChild(btn);
+    });
+    chipsWrap.classList.remove("hidden");
+  } else {
+    chipsWrap.classList.add("hidden");
+  }
+  box.classList.remove("hidden");
+}
+
+function hideErpAlert() {
+  $("erpAlertBox").classList.add("hidden");
+  clearFieldErrors();
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -214,6 +323,7 @@ function renderCalculation(calc) {
 
   $("mgmtVendorPreview").textContent = $("employeeName").value.trim() || "(미입력)";
   $("mgmtProjectPreview").textContent = $("projectCode").value.trim() || "(미입력)";
+  updateStepper();
 }
 
 async function runCalculate() {
@@ -283,8 +393,11 @@ async function exportPdf(mode) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "PDF 생성 실패");
     state.lastOutputPath = data.primary_path;
+    state.pdfGenerated = true;
     $("btnOpenOutputFolder").classList.remove("hidden");
+    $("btnCopyOutputPath").classList.remove("hidden");
     statusEl.textContent = `저장 완료: ${data.primary_path}`;
+    updateStepper();
     await loadPreferences();
   } catch (err) {
     statusEl.className = "status-note error";
@@ -351,10 +464,13 @@ async function inspectErp(saveDump = false, silent = false) {
       scheduleCalculate();
     }
     if (data.main_voucher_found) {
+      state.erpReady = true;
       setErpBadge("ok", data.management_grid_found ? "전표입력 + 관리항목 연결됨" : "전표입력 연결됨");
     } else {
+      state.erpReady = false;
       setErpBadge("pending", "ERP 열림 · 전표입력 탭을 여세요");
     }
+    updateStepper();
     if (saveDump) {
       showErpLog(`진단 리포트 저장됨: ${data.dump_path}\n\n` + JSON.stringify({
         site: data.site,
@@ -393,22 +509,26 @@ function renderSteps(steps) {
 }
 
 async function fillErp() {
+  hideErpAlert();
   if (!state.lastCalc || !state.lastCalc.voucher_lines.length) {
-    showErpLog("입력할 전표 행이 없습니다. 주행거리·금액 등 정산 내역을 먼저 입력하세요.");
+    showErpAlert("입력할 전표 금액이 없습니다", "주행거리·유류단가 또는 금액 항목을 먼저 입력하세요.");
     return;
   }
-  const missing = [];
-  if (!$("employeeName").value.trim()) missing.push("이름");
-  if (!$("departmentName").value.trim()) missing.push("귀속부서");
-  if (!$("projectCode").value.trim()) missing.push("프로젝트 코드");
-  if (missing.length) {
-    showErpLog(`필수 항목을 먼저 입력하세요: ${missing.join(", ")}`);
+  const missingIds = [];
+  const missingLabels = [];
+  if (!$("employeeName").value.trim()) { missingIds.push("employeeName"); missingLabels.push("이름"); }
+  if (!$("departmentName").value.trim()) { missingIds.push("departmentName"); missingLabels.push("귀속부서"); }
+  if (!$("projectCode").value.trim()) { missingIds.push("projectCode"); missingLabels.push("프로젝트 코드"); }
+  if (missingIds.length) {
+    showErpAlert("필수 항목을 먼저 입력하세요", `누락 항목: ${missingLabels.join(", ")}`, missingIds);
     return;
   }
   const btn = $("btnFillErp");
   state.busy = true;
+  state.erpFillState = "pending";
+  updateStepper();
   btn.disabled = true;
-  btn.textContent = "ERP 전표 입력 중...";
+  btn.textContent = "ERP 전표 입력 및 코드 검증 중...";
   try {
     const payload = {
       accounting_date: state.lastCalc.accounting_date,
@@ -426,14 +546,63 @@ async function fillErp() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "ERP 입력 실패");
     renderSteps(data.steps);
-    showErpLog(data.note + (data.warnings?.length ? `\n경고: ${data.warnings.join(" / ")}` : ""));
+    if (data.success) {
+      state.erpFillState = "ok";
+      hideErpAlert();
+      showErpLog(data.note);
+    } else {
+      state.erpFillState = "error";
+      const summary = data.error_summary || data.note || "일부 항목을 확인해 주세요.";
+      showErpAlert(
+        "ERP 코드 검증에서 확인이 필요합니다",
+        summary,
+        data.invalid_fields || [],
+        data.project_candidates || []
+      );
+      if (data.warnings?.length) {
+        showErpLog(`경고:\n- ${data.warnings.join("\n- ")}`);
+      }
+    }
+    updateStepper();
   } catch (err) {
-    showErpLog(`ERP 입력 중단: ${err.message}`);
+    state.erpFillState = "error";
+    showErpAlert("ERP 자동 입력 중단", err.message);
+    updateStepper();
   } finally {
     state.busy = false;
     btn.disabled = false;
     btn.textContent = "▶ ERP 전표 + 관리항목 자동 입력";
   }
+}
+
+function resetDraftFields() {
+  const today = todayIso();
+  $("startDate").value = today;
+  $("endDate").value = today;
+  $("departureTime").value = "";
+  $("arrivalTime").value = "";
+  $("destination").value = "";
+  $("projectCode").value = "";
+  $("projectName").value = "";
+  $("result").value = "";
+  $("distanceKm").value = "0";
+  $("tollAmount").value = "0";
+  $("tollDetail").value = "";
+  $("otherAmount").value = "0";
+  $("otherDetail").value = "";
+  $("specialAccommodationCost").value = "0";
+  document.querySelectorAll(".transit-mode").forEach((el) => (el.value = ""));
+  document.querySelectorAll(".transit-amount").forEach((el) => (el.value = ""));
+  document.querySelectorAll(".later-time").forEach((el) => (el.value = ""));
+  state.evidenceFiles = [];
+  state.pdfGenerated = false;
+  state.erpFillState = "pending";
+  renderEvidenceFiles();
+  $("pdfStatus").classList.add("hidden");
+  $("erpStepList").classList.add("hidden");
+  $("erpLog").classList.add("hidden");
+  hideErpAlert();
+  scheduleCalculate();
 }
 
 function applyCredentialStatus(cred) {
@@ -555,8 +724,30 @@ function bindEvents() {
 
   document.querySelectorAll(".col-left input, .col-left select, .col-left textarea").forEach((el) => {
     if (el.id === "excelFileInput") return;
-    el.addEventListener("input", scheduleCalculate);
-    el.addEventListener("change", scheduleCalculate);
+    el.addEventListener("input", () => {
+      el.classList.remove("field-error");
+      scheduleCalculate();
+    });
+    el.addEventListener("change", () => {
+      el.classList.remove("field-error");
+      scheduleCalculate();
+    });
+  });
+
+  $("btnResetDraft").addEventListener("click", resetDraftFields);
+  $("btnFixField").addEventListener("click", () => {
+    const target = state.fixFieldId ? $(state.fixFieldId) : $("projectCode");
+    if (target) {
+      target.focus();
+      target.select?.();
+    }
+  });
+  $("btnGoErpCheck").addEventListener("click", () => launchErp(false));
+  $("btnCopyOutputPath").addEventListener("click", async () => {
+    if (!state.lastOutputPath) return;
+    await navigator.clipboard.writeText(state.lastOutputPath);
+    $("btnCopyOutputPath").textContent = "복사됨!";
+    setTimeout(() => ($("btnCopyOutputPath").textContent = "경로 복사"), 1400);
   });
 
   $("startDate").addEventListener("change", () => {

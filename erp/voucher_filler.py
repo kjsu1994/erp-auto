@@ -282,8 +282,35 @@ def _find_open_code_help_modal(context):
     return None
 
 
-def _confirm_code_help_if_open(context, page, query: str, timeout_sec: float = 2.5) -> bool:
-    """Wait briefly for a SystemEver code-help popup/dropdown and confirm the row matching `query`."""
+def _dismiss_open_code_help_modals(context, max_attempts: int = 6) -> list[dict[str, str]]:
+    """Detect and close any unexpected code-help modals (e.g. triggered by an invalid pasted code)."""
+    dismissed: list[dict[str, str]] = []
+    for _ in range(max_attempts):
+        hit = _find_open_code_help_modal(context)
+        if not hit:
+            break
+        mp, _mf, minfo = hit
+        dismissed.append(
+            {
+                "title": str(minfo.get("title") or "코드도움"),
+                "query": str(minfo.get("inputValue") or ""),
+            }
+        )
+        mp.keyboard.press("Escape")
+        time.sleep(0.3)
+    return dismissed
+
+
+def _is_bound_internal_code(val: str) -> bool:
+    cleaned = str(val or "").replace(",", "").strip()
+    return bool(cleaned) and cleaned != "0"
+
+
+def _confirm_code_help_if_open(context, page, query: str, timeout_sec: float = 2.5) -> dict[str, Any]:
+    """
+    Wait briefly for a SystemEver code-help popup/dropdown and confirm the exact/unique matching row.
+    Returns: {"selected": bool, "ambiguous": bool, "candidates": list[str], "display": str}
+    """
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
         for p in context.pages:
@@ -300,11 +327,17 @@ def _confirm_code_help_if_open(context, page, query: str, timeout_sec: float = 2
                 except Exception:
                     hit = None
                 if hit:
+                    if hit.get("ambiguous"):
+                        return {
+                            "selected": False,
+                            "ambiguous": True,
+                            "candidates": hit.get("candidates") or [],
+                            "display": "",
+                        }
                     ox, oy = _frame_offset(f)
                     x, y = ox + float(hit["centerX"]), oy + float(hit["centerY"])
                     p.mouse.dblclick(x, y)
                     time.sleep(0.35)
-                    # If SystemEver modal is still open after double-click, click "적용" button
                     still_open = _find_open_code_help_modal(context)
                     if still_open:
                         mp, mf, minfo = still_open
@@ -312,9 +345,14 @@ def _confirm_code_help_if_open(context, page, query: str, timeout_sec: float = 2
                         ar = minfo["applyRect"]
                         mp.mouse.click(mox + float(ar["centerX"]), moy + float(ar["centerY"]))
                         time.sleep(0.35)
-                    return True
+                    return {
+                        "selected": True,
+                        "ambiguous": False,
+                        "candidates": hit.get("candidates") or [],
+                        "display": str(hit.get("display") or ""),
+                    }
         time.sleep(0.2)
-    return False
+    return {"selected": False, "ambiguous": False, "candidates": [], "display": ""}
 
 
 def _type_cell_with_code_help(
@@ -326,13 +364,16 @@ def _type_cell_with_code_help(
     col: int,
     value: str,
     expect_code_help: bool = True,
-) -> bool:
+) -> dict[str, Any]:
     coords = _cell_page_coords(frame, grid_index, row, col)
     if not coords:
-        return False
+        return {"ok": False, "ambiguous": False, "not_found": True, "candidates": [], "display": ""}
     x, y = coords
     page.mouse.dblclick(x, y)
     time.sleep(0.45)
+
+    ambiguous = False
+    candidates: list[str] = []
 
     # Case A: Double-clicking opened SystemEver's code-help search modal immediately (e.g. "계정관리항목값")
     modal_hit = _find_open_code_help_modal(context) if expect_code_help else None
@@ -347,8 +388,9 @@ def _type_cell_with_code_help(
         _enter_text(mp, value)
         mp.keyboard.press("Enter")
         time.sleep(0.6)
-        _confirm_code_help_if_open(context, mp, value, timeout_sec=3.0)
-        # Close stray modal with Escape if it somehow stayed open
+        pick = _confirm_code_help_if_open(context, mp, value, timeout_sec=2.5)
+        ambiguous = bool(pick.get("ambiguous"))
+        candidates = pick.get("candidates") or []
         if _find_open_code_help_modal(context):
             mp.keyboard.press("Escape")
             time.sleep(0.25)
@@ -365,10 +407,9 @@ def _type_cell_with_code_help(
         )
         current = rows_now[0]["cells"][col] if rows_now and col < len(rows_now[0]["cells"]) else ""
         if _normalize(value) in _normalize(current):
-            return True
+            return {"ok": True, "ambiguous": False, "not_found": False, "candidates": [], "display": current}
 
         if expect_code_help:
-            # If typing + Enter opened a SystemEver search modal (e.g., partial match), re-search cleanly if needed
             modal_after = _find_open_code_help_modal(context)
             if modal_after:
                 mp, mf, minfo = modal_after
@@ -382,7 +423,9 @@ def _type_cell_with_code_help(
                     _enter_text(mp, value)
                     mp.keyboard.press("Enter")
                     time.sleep(0.6)
-            _confirm_code_help_if_open(context, page, value, timeout_sec=2.5)
+            pick = _confirm_code_help_if_open(context, page, value, timeout_sec=2.5)
+            ambiguous = bool(pick.get("ambiguous"))
+            candidates = pick.get("candidates") or []
             if _find_open_code_help_modal(context):
                 page.keyboard.press("Escape")
                 time.sleep(0.25)
@@ -392,7 +435,30 @@ def _type_cell_with_code_help(
         [grid_index, row],
     )
     after_val = rows_after[0]["cells"][col] if rows_after and col < len(rows_after[0]["cells"]) else ""
-    return _normalize(value) in _normalize(after_val)
+    text_ok = _normalize(value) in _normalize(after_val)
+
+    # Also check hidden internal code if present on this grid (e.g. 관리항목값내부코드 on SS_Rem_c)
+    internal_ok = True
+    try:
+        ic = frame.evaluate(
+            "([idx, r]) => window.__IMT_SPREAD__.readInternalCodes(idx, r, 1)",
+            [grid_index, row],
+        )
+        if ic and ic.get("hasInternalColumns") and ic.get("rows"):
+            mgmt_code = ic["rows"][0]["codes"].get("mgmtValue")
+            if mgmt_code is not None:
+                internal_ok = _is_bound_internal_code(mgmt_code)
+    except Exception:
+        pass
+
+    ok = text_ok and internal_ok and not ambiguous
+    return {
+        "ok": ok,
+        "ambiguous": ambiguous,
+        "not_found": (not ok and not ambiguous),
+        "candidates": candidates,
+        "display": after_val,
+    }
 
 
 def _fill_accounting_date(page, frame, accounting_date: str) -> dict[str, Any]:
@@ -439,6 +505,9 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
 
     steps: list[dict[str, Any]] = []
     warnings: list[str] = []
+    invalid_fields: list[str] = []
+    project_candidates: list[str] = []
+    error_summary = ""
 
     # Step 1: Accounting date
     date_res = _fill_accounting_date(page, main_frame, req.accounting_date)
@@ -451,6 +520,7 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
     start_row = _find_first_writable_row(main_frame, main_meta)
     start_col, tsv = _build_aligned_tsv(req.voucher_lines, header_map)
 
+    paste_popups: list[dict[str, str]] = []
     if req.paste_mode in ("auto", "tsv_paste"):
         copied = _set_windows_clipboard(tsv)
         if not copied:
@@ -461,7 +531,10 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
         page.mouse.click(coords[0], coords[1])
         time.sleep(0.2)
         page.keyboard.press("Control+v")
-        time.sleep(0.55)
+        time.sleep(0.65)
+
+        # Immediately detect & dismiss any code-help popup triggered by an invalid pasted code
+        paste_popups = _dismiss_open_code_help_modals(context)
 
         # Fallback if OS clipboard paste was blocked (e.g., DLP / headless sandbox)
         check_rows = main_frame.evaluate(
@@ -480,6 +553,7 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
                 [main_meta["index"], tsv],
             )
             time.sleep(0.55)
+            paste_popups.extend(_dismiss_open_code_help_modals(context))
 
     # Read back pasted rows and verify / repair vendor column (4칸 다 사용자 이름)
     pasted_rows = main_frame.evaluate(
@@ -510,20 +584,113 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
                     expect_code_help=True,
                 )
 
+    # Immediate internal code binding verification on SS_Row_c (costCenter, department, vendor, account)
+    internal_info = main_frame.evaluate(
+        "([idx, sr, cnt]) => window.__IMT_SPREAD__.readInternalCodes(idx, sr, cnt)",
+        [main_meta["index"], start_row, len(req.voucher_lines)],
+    )
+    cost_center_invalid = False
+    dept_invalid = False
+    vendor_invalid = False
+
+    cost_center_col = header_map.get("costCenter")
+    if internal_info and internal_info.get("hasInternalColumns"):
+        for offset, line in enumerate(req.voucher_lines):
+            if offset >= len(internal_info["rows"]):
+                break
+            codes = internal_info["rows"][offset]["codes"]
+            row_cells = pasted_rows[offset]["cells"] if offset < len(pasted_rows) else []
+            cc_actual = row_cells[cost_center_col] if (cost_center_col is not None and cost_center_col < len(row_cells)) else ""
+            if line.cost_center:
+                if "costCenter" in codes and not _is_bound_internal_code(codes["costCenter"]):
+                    cost_center_invalid = True
+                elif cc_actual and _normalize(line.cost_center) not in _normalize(cc_actual):
+                    cost_center_invalid = True
+            if line.department and "department" in codes and not _is_bound_internal_code(codes["department"]):
+                dept_invalid = True
+            if line.vendor and "vendor" in codes and not _is_bound_internal_code(codes["vendor"]):
+                vendor_invalid = True
+
+    seen_popups: set[tuple[str, str]] = set()
+    for pop in paste_popups:
+        title = pop["title"]
+        query = pop["query"]
+        if (title, query) not in seen_popups:
+            seen_popups.add((title, query))
+            warnings.append(f"붙여넣기 중 코드도움 팝업 발생({title}: '{query}') — 팝업을 자동 닫기 처리했습니다.")
+        if "코스트센터" in title or "프로젝트" in title:
+            cost_center_invalid = True
+        elif "부서" in title:
+            dept_invalid = True
+        elif "거래처" in title:
+            vendor_invalid = True
+
+    if cost_center_invalid:
+        bad_cc = req.voucher_lines[0].cost_center or req.project_code
+        invalid_fields.append("projectCode")
+        msg = f"코스트센터(프로젝트코드) '{bad_cc}'가 ERP에 등록되어 있지 않습니다 (내부코드 미바인딩)."
+        warnings.append(msg)
+        error_summary = msg
+    if dept_invalid:
+        bad_dept = req.voucher_lines[0].department
+        invalid_fields.append("departmentName")
+        msg = f"귀속부서 '{bad_dept}'가 ERP에 등록되어 있지 않습니다 (내부코드 미바인딩)."
+        warnings.append(msg)
+        if not error_summary:
+            error_summary = msg
+    if vendor_invalid:
+        invalid_fields.append("employeeName")
+        msg = f"거래처(사원) '{req.employee_name}'의 내부코드가 바인딩되지 않았습니다."
+        warnings.append(msg)
+        if not error_summary:
+            error_summary = msg
+
+    main_grid_ok = (pasted_ok_count == len(req.voucher_lines)) and not (cost_center_invalid or dept_invalid or vendor_invalid)
+    main_detail = f"{pasted_ok_count}/{len(req.voucher_lines)}행 입력 완료 (시작 행 {start_row + 1})"
+    if cost_center_invalid:
+        main_detail = f"코스트센터 '{req.voucher_lines[0].cost_center}' 미등록 (내부코드=0)"
+    elif dept_invalid:
+        main_detail = f"귀속부서 '{req.voucher_lines[0].department}' 미등록 (내부코드=0)"
+    elif vendor_invalid:
+        main_detail = f"거래처 '{req.employee_name}' 내부코드 미바인딩"
+
     steps.append(
         {
-            "step": f"메인 그리드 {len(req.voucher_lines)}행 입력",
-            "ok": pasted_ok_count == len(req.voucher_lines),
-            "detail": f"{pasted_ok_count}/{len(req.voucher_lines)}행 확인 완료 (시작 행 {start_row + 1})",
+            "step": f"메인 그리드 {len(req.voucher_lines)}행 입력 및 내부코드 검증",
+            "ok": main_grid_ok,
+            "detail": main_detail,
         }
     )
 
-    # Step 3: Row-by-row double-click -> 하단 관리항목정보 (거래처 + 프로젝트번호)
+    # Step 3: Row-by-row double-click -> 하단 관리항목정보 (거래처 + 프로젝트번호) with Fail-Fast!
     mgmt_results: list[dict[str, Any]] = []
-    if req.fill_management:
+    if req.fill_management and pasted_ok_count > 0:
         desc_col = header_map.get("description", header_map.get("account", start_col))
+        project_failed_fast = False
+        fail_fast_reason = ""
+
         for offset, line in enumerate(req.voucher_lines):
             row_idx = start_row + offset
+            if project_failed_fast:
+                mgmt_results.append(
+                    {
+                        "line_no": line.line_no,
+                        "row": row_idx,
+                        "vendor_ok": not vendor_invalid,
+                        "project_ok": False,
+                        "project_display": "",
+                        "note": fail_fast_reason,
+                    }
+                )
+                steps.append(
+                    {
+                        "step": f"행 {line.line_no} 관리항목",
+                        "ok": False,
+                        "detail": f"조기 중단 — {fail_fast_reason}",
+                    }
+                )
+                continue
+
             row_report: dict[str, Any] = {
                 "line_no": line.line_no,
                 "row": row_idx,
@@ -576,9 +743,10 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
                 if _normalize(req.employee_name) in _normalize(cur_vendor):
                     row_report["vendor_ok"] = True
                 else:
-                    row_report["vendor_ok"] = _type_cell_with_code_help(
+                    vres = _type_cell_with_code_help(
                         context, mgmt_page, mgmt_frame, mgmt_meta["index"], vendor_row_idx, val_col, req.employee_name, True
                     )
+                    row_report["vendor_ok"] = bool(vres["ok"])
             else:
                 row_report["vendor_ok"] = True
 
@@ -591,26 +759,35 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
                     row_report["project_ok"] = True
                     row_report["project_display"] = cur_proj
                 else:
-                    ok = _type_cell_with_code_help(
+                    pres = _type_cell_with_code_help(
                         context, mgmt_page, mgmt_frame, mgmt_meta["index"], proj_row_idx, val_col, req.project_code, True
                     )
-                    row_report["project_ok"] = ok
-                    after_rows = mgmt_frame.evaluate(
-                        "([idx, r]) => window.__IMT_SPREAD__.readRows(idx, r, 1)",
-                        [mgmt_meta["index"], proj_row_idx],
-                    )
-                    if after_rows and val_col < len(after_rows[0]["cells"]):
-                        row_report["project_display"] = after_rows[0]["cells"][val_col]
+                    row_report["project_ok"] = bool(pres["ok"])
+                    row_report["project_display"] = pres.get("display") or ""
+                    if not pres["ok"]:
+                        if "projectCode" not in invalid_fields:
+                            invalid_fields.append("projectCode")
+                        if pres.get("ambiguous") and pres.get("candidates"):
+                            project_candidates = pres["candidates"]
+                            fail_fast_reason = f"'{req.project_code}'에 해당하는 프로젝트가 여러 건({len(project_candidates)}건 이상)입니다. 정확한 코드를 선택하세요."
+                        else:
+                            fail_fast_reason = f"ERP 프로젝트 목록에서 '{req.project_code}'를 찾지 못했습니다."
+                        row_report["note"] = fail_fast_reason
+                        if not error_summary:
+                            error_summary = fail_fast_reason
+                        warnings.append(fail_fast_reason)
+                        project_failed_fast = True
             else:
                 row_report["project_ok"] = True
                 row_report["note"] = "프로젝트번호 항목 없음"
 
             mgmt_results.append(row_report)
+            proj_label = row_report["project_display"] or ("OK" if row_report["project_ok"] else (row_report["note"] or "확인필요"))
             steps.append(
                 {
                     "step": f"행 {line.line_no} 관리항목",
                     "ok": bool(row_report["vendor_ok"] and row_report["project_ok"]),
-                    "detail": f"거래처={'OK' if row_report['vendor_ok'] else '확인필요'}, 프로젝트={row_report['project_display'] or ('OK' if row_report['project_ok'] else '확인필요')}",
+                    "detail": f"거래처={'OK' if row_report['vendor_ok'] else '확인필요'}, 프로젝트={proj_label}",
                 }
             )
 
@@ -620,6 +797,13 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
         "steps": steps,
         "management_results": mgmt_results,
         "warnings": warnings,
+        "invalid_fields": invalid_fields,
+        "project_candidates": project_candidates,
+        "error_summary": error_summary,
         "save_invoked": False,
-        "note": "입력 완료! 화면의 차변·대변·관리항목을 확인한 뒤 [저장]과 [결재상신]은 직접 클릭하세요.",
+        "note": (
+            "입력 완료! ERP 탭에서 차변·대변·관리항목을 확인한 뒤 [저장]과 [결재상신]은 직접 클릭하세요."
+            if all_ok
+            else (error_summary or "일부 항목을 확인해 주세요. 저장하지 말고 빨간색 표시 항목을 수정한 뒤 다시 시도하세요.")
+        ),
     }

@@ -8,7 +8,19 @@ from pypdf import PdfReader
 
 from core.calculator import calculate_settlement
 from core.models import SettlementDraft
-from core.pdf_service import html_to_pdf_bytes, merge_pdfs, render_settlement_html
+from core.pdf_service import build_output_paths, html_to_pdf_bytes, merge_pdfs, render_settlement_html
+
+
+def test_pdf_output_filenames(tmp_path):
+    fw = SettlementDraft(kind="field_work", start_date=date(2026, 12, 17), end_date=date(2026, 12, 17))
+    s_path, b_path = build_output_paths(fw, tmp_path)
+    assert s_path.name == "외근정산서_2026-12-17.pdf"
+    assert b_path.name == "외근정산서_2026-12-17_증빙통합.pdf"
+
+    tr = SettlementDraft(kind="business_trip", start_date=date(2026, 12, 10), end_date=date(2026, 12, 10))
+    ts_path, tb_path = build_output_paths(tr, tmp_path)
+    assert ts_path.name == "출장정산서_2026-12-10.pdf"
+    assert tb_path.name == "출장정산서_2026-12-10_증빙통합.pdf"
 
 
 def test_generate_fieldwork_pdf_and_merge_bundle():
