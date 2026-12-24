@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,12 @@ from core.pdf_service import (
     merge_pdfs,
     render_settlement_html,
 )
-from core.preferences import load_preferences, resolve_output_dir, save_preferences
+from core.preferences import (
+    load_preferences,
+    resolve_output_dir,
+    resolve_output_dir_with_fallback,
+    save_preferences,
+)
 from erp.browser_manager import ErpBrowserManager
 from erp.voucher_filler import fill_voucher_in_context, inspect_context, save_probe_report
 
@@ -172,11 +178,18 @@ async def api_pdf_generate(
                 "output_dir": output_dir or None,
             }
         )
-        target_dir = resolve_output_dir(output_dir.strip() or prefs["output_dir"])
+        target_dir, fallback_notice = resolve_output_dir_with_fallback(output_dir.strip() or prefs["output_dir"])
         html = render_settlement_html(draft, calc)
         settlement_pdf = browser_mgr.render_pdf_bytes(html)
-        settlement_path, bundle_path = build_output_paths(draft, target_dir)
-        settlement_path.write_bytes(settlement_pdf)
+        try:
+            settlement_path, bundle_path = build_output_paths(draft, target_dir)
+            settlement_path.write_bytes(settlement_pdf)
+        except OSError as write_exc:
+            logging.warning("Primary PDF write failed at %s: %s — retrying fallback dir", target_dir, write_exc)
+            fb_dir, _ = resolve_output_dir_with_fallback(str(Path.home() / "Downloads"))
+            settlement_path, bundle_path = build_output_paths(draft, fb_dir)
+            settlement_path.write_bytes(settlement_pdf)
+            fallback_notice = f"기본 폴더({target_dir}) 쓰기 실패로 {fb_dir}에 저장했습니다."
 
         result_path = settlement_path
         attached_count = 0
@@ -197,11 +210,13 @@ async def api_pdf_generate(
             "bundle_path": str(bundle_path) if mode == "bundle" else "",
             "primary_path": str(result_path),
             "output_dir": str(settlement_path.parent),
+            "fallback_notice": fallback_notice,
             "attached_count": attached_count,
             "total_amount": calc.total_amount,
         }
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        logging.exception("PDF generation failed (mode=%s, output_dir=%s)", mode, output_dir)
+        raise HTTPException(status_code=400, detail=f"PDF 생성 중 오류: {exc}")
 
 
 @app.post("/api/open-folder")

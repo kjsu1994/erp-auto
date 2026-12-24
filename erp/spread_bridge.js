@@ -208,14 +208,35 @@
     } catch {
       // ignore scroll errors
     }
+    try {
+      host.scrollIntoView({ block: "nearest", inline: "nearest" });
+    } catch {
+      // ignore
+    }
     const hostRect = host.getBoundingClientRect();
     let cellRect = null;
     try {
       cellRect = sheet.getCellRect(row, col);
+      if (!cellRect || !Number.isFinite(cellRect.x) || !Number.isFinite(cellRect.y)) {
+        cellRect = sheet.getCellRect(row, col, 1, 1) || sheet.getCellRect(row, col, 0, 1) || sheet.getCellRect(row, col, 1, 0);
+      }
     } catch {
       cellRect = null;
     }
-    if (!cellRect || cellRect.width <= 0 || cellRect.height <= 0) {
+    if (
+      !cellRect ||
+      !Number.isFinite(cellRect.x) ||
+      !Number.isFinite(cellRect.y) ||
+      !Number.isFinite(cellRect.width) ||
+      !Number.isFinite(cellRect.height) ||
+      cellRect.width <= 0 ||
+      cellRect.height <= 0
+    ) {
+      return null;
+    }
+    const cx = hostRect.left + cellRect.x + cellRect.width / 2;
+    const cy = hostRect.top + cellRect.y + cellRect.height / 2;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
       return null;
     }
     return {
@@ -223,8 +244,8 @@
       y: hostRect.top + cellRect.y,
       width: cellRect.width,
       height: cellRect.height,
-      centerX: hostRect.left + cellRect.x + cellRect.width / 2,
-      centerY: hostRect.top + cellRect.y + cellRect.height / 2,
+      centerX: cx,
+      centerY: cy,
     };
   }
 
@@ -416,18 +437,25 @@
       if (role === "main_voucher" || role === "management") continue;
       const startR = Math.max(info.headerRow + 1, 0);
       const maxR = Math.min(info.rowCount, startR + 100);
+      const strictHits = [];
       const exactHits = [];
       const partialHits = [];
+      const rawQLow = String(queryText || "").trim().toLowerCase();
       for (let r = startR; r < maxR; r += 1) {
         const rowTexts = [];
         let matchCol = -1;
+        let isStrict = false;
         let isExact = false;
         const maxCols = Math.min(info.colCount, 12);
         for (let c = 0; c < maxCols; c += 1) {
           const txt = cellText(sheet, r, c).trim();
           rowTexts.push(txt);
           if (txt) {
-            if (isExactCodeMatch(txt, queryText)) {
+            if (txt.toLowerCase() === rawQLow) {
+              isStrict = true;
+              isExact = true;
+              matchCol = c;
+            } else if (isExactCodeMatch(txt, queryText)) {
               isExact = true;
               if (matchCol < 0) matchCol = c;
             } else if (matchCol < 0 && normalize(txt).includes(normQ)) {
@@ -437,53 +465,42 @@
         }
         const joined = normalize(rowTexts.join(" "));
         if (joined.includes(normQ)) {
-          const colTryOrder = [];
-          if (matchCol >= 0) colTryOrder.push(matchCol);
-          for (let c = 0; c < maxCols; c += 1) {
-            if (c !== matchCol) colTryOrder.push(c);
-          }
-          for (const c of colTryOrder) {
-            const rect = getCellRectInFrame(i, r, c);
-            if (rect && rect.width > 5 && rect.height > 5) {
-              const display = rowTexts[c] || rowTexts.find(Boolean) || "";
-              const hitObj = {
-                kind: "spread",
-                gridIndex: i,
-                row: r,
-                col: c,
-                display,
-                rowTexts,
-                centerX: rect.centerX,
-                centerY: rect.centerY,
-              };
-              if (isExact) exactHits.push(hitObj);
-              else partialHits.push(hitObj);
-              break;
-            }
-          }
+          const display = (matchCol >= 0 ? rowTexts[matchCol] : "") || rowTexts.find(Boolean) || "";
+          const cand = { row: r, matchCol, display, rowTexts, maxCols };
+          if (isStrict) strictHits.push(cand);
+          else if (isExact) exactHits.push(cand);
+          else partialHits.push(cand);
         }
       }
-      if (exactHits.length === 1) {
-        return { ...exactHits[0], ambiguous: false, matchCount: 1, candidates: [exactHits[0].display] };
-      }
-      if (exactHits.length > 1) {
-        return {
-          ...exactHits[0],
-          ambiguous: true,
-          matchCount: exactHits.length,
-          candidates: exactHits.slice(0, 6).map((h) => h.display),
-        };
-      }
-      if (partialHits.length === 1) {
-        return { ...partialHits[0], ambiguous: false, matchCount: 1, candidates: [partialHits[0].display] };
-      }
-      if (partialHits.length > 1) {
-        return {
-          ...partialHits[0],
-          ambiguous: true,
-          matchCount: partialHits.length,
-          candidates: partialHits.slice(0, 6).map((h) => h.display),
-        };
+
+      const allOrdered = [...strictHits, ...exactHits, ...partialHits];
+      if (allOrdered.length >= 1) {
+        const best = allOrdered[0];
+        const colTryOrder = [];
+        if (best.matchCol >= 0) colTryOrder.push(best.matchCol);
+        for (let c = 0; c < best.maxCols; c += 1) {
+          if (c !== best.matchCol) colTryOrder.push(c);
+        }
+        for (const c of colTryOrder) {
+          const rect = getCellRectInFrame(i, best.row, c);
+          if (rect && rect.width > 5 && rect.height > 5) {
+            const display = best.rowTexts[c] || best.display || "";
+            return {
+              kind: "spread",
+              gridIndex: i,
+              row: best.row,
+              col: c,
+              display,
+              rowTexts: best.rowTexts,
+              centerX: rect.centerX,
+              centerY: rect.centerY,
+              ambiguous: false,
+              multiMatch: allOrdered.length > 1,
+              matchCount: allOrdered.length,
+              candidates: allOrdered.slice(0, 6).map((h) => h.display),
+            };
+          }
+        }
       }
     }
 
@@ -515,7 +532,8 @@
       if (exactHits.length >= 1) {
         return {
           ...exactHits[0],
-          ambiguous: exactHits.length > 1,
+          ambiguous: false,
+          multiMatch: exactHits.length > 1,
           matchCount: exactHits.length,
           candidates: exactHits.slice(0, 6).map((h) => h.display),
         };
@@ -523,7 +541,8 @@
       if (partialHits.length >= 1) {
         return {
           ...partialHits[0],
-          ambiguous: partialHits.length > 1,
+          ambiguous: false,
+          multiMatch: partialHits.length > 1,
           matchCount: partialHits.length,
           candidates: partialHits.slice(0, 6).map((h) => h.display),
         };

@@ -311,7 +311,14 @@ function setFooterNote(cls, text) {
 }
 
 async function exportPdf(mode) {
+  if (state.busy) return;
   const draft = collectDraft();
+  const btnS = $("btnExportSettlementPdf");
+  const btnB = $("btnExportBundlePdf");
+  state.busy = true;
+  btnS.disabled = true;
+  btnB.disabled = true;
+  hideErpAlert();
   setFooterNote("", mode === "bundle" ? "통합 증빙 PDF 생성 중..." : "정산서 PDF 생성 중...");
 
   const form = new FormData();
@@ -329,10 +336,18 @@ async function exportPdf(mode) {
     state.lastOutputPath = data.primary_path;
     $("btnOpenOutputFolder").classList.remove("hidden");
     $("btnCopyOutputPath").classList.remove("hidden");
-    setFooterNote("ok", `PDF 저장 완료: ${data.primary_path}`);
+    const msg = data.fallback_notice
+      ? `PDF 저장 완료: ${data.primary_path} (${data.fallback_notice})`
+      : `PDF 저장 완료: ${data.primary_path}`;
+    setFooterNote("ok", msg);
     await loadPreferences();
   } catch (err) {
     setFooterNote("error", `PDF 생성 실패: ${err.message}`);
+    showErpAlert("PDF 저장 실패", err.message);
+  } finally {
+    state.busy = false;
+    btnS.disabled = false;
+    btnB.disabled = false;
   }
 }
 
@@ -469,7 +484,8 @@ async function fillErp() {
     if (data.success) {
       hideErpAlert();
       $("erpLog").classList.add("hidden");
-      setFooterNote("ok", "ERP 입력 완료! 오른쪽 화면 확인 후 [저장]과 [결재상신]을 누르세요.");
+      const warnNote = (data.warnings || []).length ? ` (${data.warnings[0]})` : "";
+      setFooterNote("ok", `ERP 입력 완료!${warnNote} 오른쪽 화면 확인 후 [저장]·[결재상신]을 누르세요.`);
     } else {
       const summary = data.error_summary || data.note || "일부 항목을 확인하세요.";
       showErpAlert(

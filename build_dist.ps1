@@ -26,34 +26,44 @@ New-Item -ItemType Directory -Force -Path $WorkDir, $LocalOut, $DistDir | Out-Nu
 
 Push-Location $RepoDir
 try {
-    & $PyExe -m PyInstaller `
-        --noconfirm `
-        --clean `
-        --onefile `
-        --noconsole `
-        --icon "$RepoDir\web\static\logo.ico" `
-        --name "출장외근정산자동화" `
-        --distpath "$LocalOut" `
-        --workpath "$WorkDir\build" `
-        --specpath "$WorkDir" `
-        --collect-all playwright `
-        --hidden-import uvicorn.logging `
-        --hidden-import uvicorn.loops `
-        --hidden-import uvicorn.loops.auto `
-        --hidden-import uvicorn.protocols `
-        --hidden-import uvicorn.protocols.http `
-        --hidden-import uvicorn.protocols.http.auto `
-        --hidden-import uvicorn.protocols.websockets `
-        --hidden-import uvicorn.protocols.websockets.auto `
-        --hidden-import uvicorn.lifespan `
-        --hidden-import uvicorn.lifespan.on `
-        --add-data "$RepoDir\config\rules.json;config" `
-        --add-data "$RepoDir\erp\spread_bridge.js;erp" `
-        --add-data "$RepoDir\web\static;web\static" `
-        --add-data "$RepoDir\web\templates;web\templates" `
-        "$RepoDir\run.py"
-
-    if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
+    $built = $false
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $cleanArgs = @()
+        if ($attempt -eq 1) { $cleanArgs = @('--clean') }
+        & $PyExe -m PyInstaller `
+            --noconfirm `
+            @cleanArgs `
+            --onefile `
+            --noconsole `
+            --icon "$RepoDir\web\static\logo.ico" `
+            --name "출장외근정산자동화" `
+            --distpath "$LocalOut" `
+            --workpath "$WorkDir\build" `
+            --specpath "$WorkDir" `
+            --collect-all playwright `
+            --hidden-import uvicorn.logging `
+            --hidden-import uvicorn.loops `
+            --hidden-import uvicorn.loops.auto `
+            --hidden-import uvicorn.protocols `
+            --hidden-import uvicorn.protocols.http `
+            --hidden-import uvicorn.protocols.http.auto `
+            --hidden-import uvicorn.protocols.websockets `
+            --hidden-import uvicorn.protocols.websockets.auto `
+            --hidden-import uvicorn.lifespan `
+            --hidden-import uvicorn.lifespan.on `
+            --add-data "$RepoDir\config\rules.json;config" `
+            --add-data "$RepoDir\erp\spread_bridge.js;erp" `
+            --add-data "$RepoDir\web\static;web\static" `
+            --add-data "$RepoDir\web\templates;web\templates" `
+            "$RepoDir\run.py"
+        if ($LASTEXITCODE -eq 0) {
+            $built = $true
+            break
+        }
+        Write-Host "PyInstaller attempt $attempt failed (likely transient antivirus scan lock); retrying in 4s..."
+        Start-Sleep -Seconds 4
+    }
+    if (-not $built) { throw "PyInstaller build failed." }
 } finally {
     Pop-Location
 }

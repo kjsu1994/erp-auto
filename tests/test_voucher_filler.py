@@ -73,3 +73,53 @@ def test_playwright_fills_iframe_spreadjs_and_management_code_help():
             assert mgmt_store[r_key]["project"] == "위성간라우팅_CKS-26-002"
 
         browser.close()
+
+
+def test_multi_match_project_selects_topmost_and_multiday_trip_uses_end_date():
+    fixture_html = (Path(__file__).resolve().parent / "fixture_systemever.html").read_text(encoding="utf-8")
+    draft = SettlementDraft(
+        kind="business_trip",
+        employee_name="김진수",
+        department_name="위성사업",
+        start_date=date(2026, 12, 10),
+        end_date=date(2026, 12, 12),
+        departure_time=time(9, 0),
+        arrival_time=time(18, 0),
+        destination="대전",
+        project_name="PPP 테스트",
+        project_code="PPP",
+        result="출장 업무",
+        accommodation_region="기타지역",
+        distance_km=60,
+        fuel_type="휘발유·경유",
+        fuel_unit_price=1852,
+    )
+    calc = calculate_settlement(draft)
+    # Multi-day business trip MUST use end_date (last day) as accounting_date
+    assert calc.accounting_date == "2026-12-12"
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="msedge", headless=True)
+        context = browser.new_context(viewport={"width": 1280, "height": 900})
+        page = context.new_page()
+        page.set_content(fixture_html, wait_until="load")
+
+        req = FillVoucherRequest(
+            accounting_date=calc.accounting_date,
+            employee_name="김진수",
+            project_code="PPP",
+            voucher_lines=calc.voucher_lines,
+            fill_management=True,
+        )
+        res = fill_voucher_in_context(context, req)
+        assert res["save_invoked"] is False
+        assert res["success"] is True, res
+        assert any("최상단" in w for w in res["warnings"])
+
+        iframe = page.frames[1]
+        assert iframe.locator("#txtAccDate").input_value() == "2026-12-12"
+        mgmt_store = iframe.evaluate("() => window.__MGMT_BY_ROW__")
+        for r_key in ("0", "1", "2", "3"):
+            assert mgmt_store[r_key]["project"] == "PPP_최상단프로젝트"
+
+        browser.close()

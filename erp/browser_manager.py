@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import logging
 import queue
 import threading
 import time
@@ -374,7 +376,44 @@ class ErpBrowserManager:
                     }
                 time.sleep(1.5)
 
+            def _click_process_menu_program(program_name: str = "전표입력") -> bool:
+                """Click a program tile inside SystemEver's ProcessMenu/Open iframe (works without Favorites)."""
+                for f in erp_page.frames:
+                    if "processmenu" not in (f.url or "").lower():
+                        continue
+                    try:
+                        clicked = f.evaluate(
+                            """(targetName) => {
+                                // 1) Match section whose tooltip program name matches targetName -> click .programArea
+                                for (const sec of document.querySelectorAll('section')) {
+                                    const nameEl = sec.querySelector('#toolTipProgramName, .txtProgramName, .titleArea');
+                                    if (nameEl && (nameEl.textContent || '').trim() === targetName) {
+                                        const area = sec.querySelector('.programArea, [ng-click], a, button');
+                                        if (area) { area.click(); return true; }
+                                    }
+                                }
+                                // 2) Direct visible match inside ProcessMenu
+                                for (const el of document.querySelectorAll('a, button, div.programArea, span')) {
+                                    if ((el.textContent || '').trim() === targetName) {
+                                        const r = el.getBoundingClientRect();
+                                        if (r.width > 0 && r.height > 0) { el.click(); return true; }
+                                    }
+                                }
+                                return false;
+                            }""",
+                            program_name,
+                        )
+                        if clicked:
+                            return True
+                    except Exception:
+                        continue
+                return False
+
             def _click_visible_voucher_text() -> bool:
+                # 1) ProcessMenu tile (works for all accounts even without favorites)
+                if _click_process_menu_program("전표입력"):
+                    return True
+                # 2) Top Favorites bar or visible menu link
                 for f in erp_page.frames:
                     try:
                         loc = f.get_by_text("전표입력", exact=True)
@@ -391,22 +430,56 @@ class ErpBrowserManager:
             navigated = _click_visible_voucher_text()
             if not navigated:
                 try:
-                    acct = erp_page.get_by_text("회계", exact=True).first
-                    if acct.is_visible(timeout=4000):
-                        acct.click()
-                        time.sleep(1.0)
-                    ess_loc = erp_page.locator("text=/\\[ESS\\]\\s*회계/").first
-                    if ess_loc.is_visible(timeout=4000):
-                        ess_loc.click()
+                    # Step A: Click left module icon '회계'
+                    acct_clicked = False
+                    for sel in ("a.devModuleItem:has-text('회계')",):
+                        try:
+                            loc = erp_page.locator(sel).first
+                            if loc.count() > 0 and loc.is_visible(timeout=3000):
+                                loc.click()
+                                acct_clicked = True
+                                break
+                        except Exception:
+                            pass
+                    if not acct_clicked:
+                        acct = erp_page.get_by_text("회계", exact=True).first
+                        if acct.is_visible(timeout=4000):
+                            acct.click()
+                            acct_clicked = True
+                    if acct_clicked:
+                        time.sleep(1.2)
+
+                    # Step B: Click '[ESS] 회계' / '[ESS회계]' in #programMenuList
+                    ess_clicked = False
+                    for sel in (
+                        "#programMenuList .devDepthTitle:has-text('ESS')",
+                        "text=/\\[ESS\\]\\s*회계|\\[ESS회계\\]|ESS\\s*회계/i",
+                    ):
+                        try:
+                            loc = erp_page.locator(sel)
+                            for i in range(loc.count()):
+                                el = loc.nth(i)
+                                box = el.bounding_box()
+                                if box and box["width"] > 0 and box["height"] > 0:
+                                    el.click()
+                                    ess_clicked = True
+                                    break
+                            if ess_clicked:
+                                break
+                        except Exception:
+                            continue
+                    if ess_clicked:
                         time.sleep(1.8)
-                    nav_deadline = time.time() + 6.0
+
+                    # Step C: Wait for ProcessMenu/Open iframe and click '전표입력' .programArea
+                    nav_deadline = time.time() + 8.0
                     while time.time() < nav_deadline:
-                        if _click_visible_voucher_text():
+                        if _click_process_menu_program("전표입력") or _click_visible_voucher_text():
                             navigated = True
                             break
-                        time.sleep(0.4)
+                        time.sleep(0.45)
                 except Exception:
-                    pass
+                    logging.exception("Failed during 회계 -> [ESS] 회계 -> 전표입력 navigation")
 
             voucher_deadline = time.time() + 12.0
             final_diag = inspect_context(self._context)
@@ -437,23 +510,84 @@ class ErpBrowserManager:
             raise RuntimeError("오른쪽 ERP 브라우저가 닫혀 있습니다. 상단의 'ERP 열기'를 클릭하세요.")
         return self._context
 
+    def _render_pdf_via_cdp_context_unlocked(self, context, html: str, restore_page=None) -> bytes:
+        """Render PDF in ~0.25s via CDP Page.printToPDF on an already-running Edge browser (no extra process spawn)."""
+        pdf_page = context.new_page()
+        try:
+            pdf_page.set_content(html, wait_until="load")
+            cdp = context.new_cdp_session(pdf_page)
+            res = cdp.send(
+                "Page.printToPDF",
+                {
+                    "printBackground": True,
+                    "paperWidth": 8.27,
+                    "paperHeight": 11.69,
+                    "marginTop": 0.55,
+                    "marginBottom": 0.55,
+                    "marginLeft": 0.55,
+                    "marginRight": 0.55,
+                    "preferCSSPageSize": True,
+                },
+            )
+            return base64.b64decode(res["data"])
+        finally:
+            try:
+                pdf_page.close()
+            except Exception:
+                pass
+            if restore_page is not None:
+                try:
+                    if not restore_page.is_closed():
+                        restore_page.bring_to_front()
+                except Exception:
+                    pass
+
     def render_pdf_bytes(self, html: str) -> bytes:
         def _work() -> bytes:
             from playwright.sync_api import sync_playwright
 
+            errors: list[str] = []
+
+            # Tier 1: Fast zero-spawn CDP Page.printToPDF on already-open UI/ERP Edge window
+            for label, ctx, restore in (
+                ("ui-edge-cdp", self._ui_context if self._is_ui_alive_unlocked() else None, self._ui_page),
+                ("erp-edge-cdp", self._context if self._is_alive_unlocked() else None, self._erp_page),
+            ):
+                if ctx is None:
+                    continue
+                try:
+                    return self._render_pdf_via_cdp_context_unlocked(ctx, html, restore_page=restore)
+                except Exception as exc:
+                    logging.warning("PDF render fallback (%s) failed: %s", label, exc)
+                    errors.append(f"{label}: {exc}")
+
+            # Tier 2 & 3: Headless Edge -> Headless Chrome fallback
             if self._playwright is None:
                 self._playwright = sync_playwright().start()
-            pdf_browser = self._playwright.chromium.launch(channel="msedge", headless=True)
-            try:
-                page = pdf_browser.new_page()
-                page.set_content(html, wait_until="load")
-                return page.pdf(
-                    format="A4",
-                    print_background=True,
-                    margin={"top": "14mm", "right": "14mm", "bottom": "14mm", "left": "14mm"},
-                )
-            finally:
-                pdf_browser.close()
+
+            launch_args = ["--no-sandbox", "--disable-gpu", "--disable-extensions", "--disable-dev-shm-usage"]
+            for channel in ("msedge", "chrome"):
+                try:
+                    pdf_browser = self._playwright.chromium.launch(
+                        channel=channel,
+                        headless=True,
+                        args=launch_args,
+                    )
+                    try:
+                        page = pdf_browser.new_page()
+                        page.set_content(html, wait_until="load")
+                        return page.pdf(
+                            format="A4",
+                            print_background=True,
+                            margin={"top": "14mm", "right": "14mm", "bottom": "14mm", "left": "14mm"},
+                        )
+                    finally:
+                        pdf_browser.close()
+                except Exception as exc:
+                    logging.warning("PDF render fallback (%s headless) failed: %s", channel, exc)
+                    errors.append(f"{channel}-headless: {exc}")
+
+            raise RuntimeError("PDF 렌더링 실패 (" + " | ".join(errors) + ")")
 
         return self.execute(_work)
 

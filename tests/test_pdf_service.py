@@ -65,3 +65,27 @@ def test_generate_fieldwork_pdf_and_merge_bundle():
     )
     merged_reader = PdfReader(BytesIO(merged))
     assert len(merged_reader.pages) == 3
+
+
+def test_unwritable_output_dir_falls_back_gracefully(monkeypatch, tmp_path):
+    from core import preferences
+
+    blocked_dir = tmp_path / "readonly_exe_dir"
+    blocked_dir.mkdir()
+    fallback_dir = tmp_path / "fallback_downloads"
+
+    real_writable = preferences._is_dir_writable
+
+    def fake_writable(path):
+        if path.resolve() == blocked_dir.resolve():
+            return False
+        return real_writable(path)
+
+    monkeypatch.setattr(preferences, "get_app_root_dir", lambda: blocked_dir)
+    monkeypatch.setattr(preferences, "_is_ephemeral_temp_dir", lambda _p: False)
+    monkeypatch.setattr(preferences, "_is_dir_writable", fake_writable)
+    monkeypatch.setattr(preferences, "_fallback_writable_dirs", lambda: [(fallback_dir, "다운로드 폴더")])
+
+    resolved, notice = preferences.resolve_output_dir_with_fallback(".")
+    assert resolved == fallback_dir
+    assert "다운로드 폴더" in notice

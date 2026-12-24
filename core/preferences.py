@@ -20,21 +20,79 @@ def get_app_root_dir() -> Path:
     return get_runtime_root()
 
 
+def _is_dir_writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".imt_write_probe_{os.getpid()}.tmp"
+        probe.write_bytes(b"ok")
+        probe.unlink(missing_ok=True)
+        return True
+    except Exception:
+        return False
+
+
+def _is_ephemeral_temp_dir(path: Path) -> bool:
+    low = str(path).lower().replace("/", "\\")
+    return "\\appdata\\local\\temp\\" in low or "\\windows\\temp\\" in low
+
+
+def _fallback_writable_dirs() -> list[tuple[Path, str]]:
+    home = Path.home()
+    return [
+        (home / "Downloads", "다운로드 폴더"),
+        (home / "Documents", "문서 폴더"),
+        (get_app_data_dir() / "pdfs", "앱 데이터 폴더"),
+    ]
+
+
 def get_default_output_dir() -> Path:
     app_dir = get_app_root_dir()
-    app_dir.mkdir(parents=True, exist_ok=True)
+    if not _is_ephemeral_temp_dir(app_dir) and _is_dir_writable(app_dir):
+        return app_dir
+    for candidate, _label in _fallback_writable_dirs():
+        if _is_dir_writable(candidate):
+            return candidate
     return app_dir
 
 
-def resolve_output_dir(raw: str | None) -> Path:
+def resolve_output_dir_with_fallback(raw: str | None) -> tuple[Path, str]:
+    """
+    Resolve target PDF output folder and verify actual write permission.
+    If the preferred folder (e.g. exe folder on a read-only share or ZIP temp folder)
+    is not writable, automatically fall back to Downloads -> Documents -> AppData\\pdfs.
+    Returns (resolved_dir, fallback_reason_or_empty).
+    """
     text = str(raw or "").strip()
     if not text or text == "." or "pytest-of-" in text.lower():
-        return get_default_output_dir()
+        preferred = get_app_root_dir()
+        if not _is_ephemeral_temp_dir(preferred) and _is_dir_writable(preferred):
+            return preferred, ""
+        reason_prefix = (
+            "임시 압축 폴더에서 실행되어"
+            if _is_ephemeral_temp_dir(preferred)
+            else f"실행 폴더({preferred})에 쓰기 권한이 없어"
+        )
+        for candidate, label in _fallback_writable_dirs():
+            if _is_dir_writable(candidate):
+                return candidate, f"{reason_prefix} {label}({candidate})에 저장했습니다."
+        return preferred, ""
+
     p = Path(text)
     if not p.is_absolute():
         p = (get_app_root_dir() / p).resolve()
+    if _is_dir_writable(p):
+        return p, ""
+
+    for candidate, label in _fallback_writable_dirs():
+        if _is_dir_writable(candidate):
+            return candidate, f"지정 폴더({p})에 저장할 수 없어 {label}({candidate})에 저장했습니다."
     p.mkdir(parents=True, exist_ok=True)
-    return p
+    return p, ""
+
+
+def resolve_output_dir(raw: str | None) -> Path:
+    resolved, _notice = resolve_output_dir_with_fallback(raw)
+    return resolved
 
 
 PREFS_PATH = get_app_data_dir() / "preferences.json"

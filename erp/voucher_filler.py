@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -90,7 +91,14 @@ def _cell_page_coords(frame, grid_index: int, row: int, col: int) -> tuple[float
     if not rect:
         return None
     ox, oy = _frame_offset(frame)
-    return ox + float(rect["centerX"]), oy + float(rect["centerY"])
+    try:
+        x = ox + float(rect["centerX"])
+        y = oy + float(rect["centerY"])
+    except (TypeError, ValueError, KeyError):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return x, y
 
 
 def _is_local_ui_page(page) -> bool:
@@ -309,8 +317,9 @@ def _is_bound_internal_code(val: str) -> bool:
 
 def _confirm_code_help_if_open(context, page, query: str, timeout_sec: float = 2.5) -> dict[str, Any]:
     """
-    Wait briefly for a SystemEver code-help popup/dropdown and confirm the exact/unique matching row.
-    Returns: {"selected": bool, "ambiguous": bool, "candidates": list[str], "display": str}
+    Wait briefly for a SystemEver code-help popup/dropdown and confirm the best matching row
+    (exact match priority, then top-most matching row when multiple candidates exist).
+    Returns: {"selected": bool, "ambiguous": bool, "multi_match": bool, "match_count": int, "candidates": list[str], "display": str}
     """
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
@@ -328,15 +337,10 @@ def _confirm_code_help_if_open(context, page, query: str, timeout_sec: float = 2
                 except Exception:
                     hit = None
                 if hit:
-                    if hit.get("ambiguous"):
-                        return {
-                            "selected": False,
-                            "ambiguous": True,
-                            "candidates": hit.get("candidates") or [],
-                            "display": "",
-                        }
                     ox, oy = _frame_offset(f)
                     x, y = ox + float(hit["centerX"]), oy + float(hit["centerY"])
+                    if not (math.isfinite(x) and math.isfinite(y)):
+                        continue
                     p.mouse.dblclick(x, y)
                     time.sleep(0.35)
                     still_open = _find_open_code_help_modal(context)
@@ -349,11 +353,13 @@ def _confirm_code_help_if_open(context, page, query: str, timeout_sec: float = 2
                     return {
                         "selected": True,
                         "ambiguous": False,
+                        "multi_match": bool(hit.get("multiMatch")),
+                        "match_count": int(hit.get("matchCount") or 1),
                         "candidates": hit.get("candidates") or [],
                         "display": str(hit.get("display") or ""),
                     }
         time.sleep(0.2)
-    return {"selected": False, "ambiguous": False, "candidates": [], "display": ""}
+    return {"selected": False, "ambiguous": False, "multi_match": False, "match_count": 0, "candidates": [], "display": ""}
 
 
 def _type_cell_with_code_help(
@@ -368,12 +374,14 @@ def _type_cell_with_code_help(
 ) -> dict[str, Any]:
     coords = _cell_page_coords(frame, grid_index, row, col)
     if not coords:
-        return {"ok": False, "ambiguous": False, "not_found": True, "candidates": [], "display": ""}
+        return {"ok": False, "ambiguous": False, "multi_match": False, "match_count": 0, "not_found": True, "candidates": [], "display": ""}
     x, y = coords
     page.mouse.dblclick(x, y)
     time.sleep(0.45)
 
     ambiguous = False
+    multi_match = False
+    match_count = 0
     candidates: list[str] = []
 
     # Case A: Double-clicking opened SystemEver's code-help search modal immediately (e.g. "계정관리항목값")
@@ -391,6 +399,8 @@ def _type_cell_with_code_help(
         time.sleep(0.6)
         pick = _confirm_code_help_if_open(context, mp, value, timeout_sec=2.5)
         ambiguous = bool(pick.get("ambiguous"))
+        multi_match = bool(pick.get("multi_match"))
+        match_count = int(pick.get("match_count") or 0)
         candidates = pick.get("candidates") or []
         if _find_open_code_help_modal(context):
             mp.keyboard.press("Escape")
@@ -408,7 +418,7 @@ def _type_cell_with_code_help(
         )
         current = rows_now[0]["cells"][col] if rows_now and col < len(rows_now[0]["cells"]) else ""
         if _normalize(value) in _normalize(current):
-            return {"ok": True, "ambiguous": False, "not_found": False, "candidates": [], "display": current}
+            return {"ok": True, "ambiguous": False, "multi_match": False, "match_count": 1, "not_found": False, "candidates": [], "display": current}
 
         if expect_code_help:
             modal_after = _find_open_code_help_modal(context)
@@ -426,6 +436,8 @@ def _type_cell_with_code_help(
                     time.sleep(0.6)
             pick = _confirm_code_help_if_open(context, page, value, timeout_sec=2.5)
             ambiguous = bool(pick.get("ambiguous"))
+            multi_match = bool(pick.get("multi_match"))
+            match_count = int(pick.get("match_count") or 0)
             candidates = pick.get("candidates") or []
             if _find_open_code_help_modal(context):
                 page.keyboard.press("Escape")
@@ -456,6 +468,8 @@ def _type_cell_with_code_help(
     return {
         "ok": ok,
         "ambiguous": ambiguous,
+        "multi_match": multi_match,
+        "match_count": match_count,
         "not_found": (not ok and not ambiguous),
         "candidates": candidates,
         "display": after_val,
@@ -466,18 +480,28 @@ def _fill_accounting_date(page, frame, accounting_date: str) -> dict[str, Any]:
     info = frame.evaluate("() => window.__IMT_SPREAD__.findAccountingDateRect()")
     if not info or not info.get("found"):
         return {"ok": False, "note": "회계일 입력란을 자동 식별하지 못했습니다."}
+
+    digits_only = "".join(ch for ch in str(accounting_date) if ch.isdigit())
+    attempts = [accounting_date] + ([digits_only] if digits_only and digits_only != accounting_date else [])
     ox, oy = _frame_offset(frame)
     x, y = ox + float(info["centerX"]), oy + float(info["centerY"])
-    page.mouse.click(x, y)
-    time.sleep(0.1)
-    page.keyboard.press("Control+a")
-    _enter_text(page, accounting_date)
-    page.keyboard.press("Tab")
-    time.sleep(0.15)
-    after = frame.evaluate("() => window.__IMT_SPREAD__.findAccountingDateRect()")
-    after_val = after.get("value", "") if after else ""
-    ok = _normalize(accounting_date) in _normalize(after_val)
-    return {"ok": ok, "value": after_val, "note": "회계일 입력 완료" if ok else f"회계일 확인 필요(현재값: {after_val})"}
+
+    after_val = ""
+    for candidate in attempts:
+        page.mouse.click(x, y)
+        time.sleep(0.12)
+        page.keyboard.press("Control+a")
+        page.keyboard.press("Backspace")
+        time.sleep(0.05)
+        _enter_text(page, candidate)
+        page.keyboard.press("Tab")
+        time.sleep(0.25)
+        after = frame.evaluate("() => window.__IMT_SPREAD__.findAccountingDateRect()")
+        after_val = after.get("value", "") if after else ""
+        if _normalize(accounting_date) in _normalize(after_val):
+            return {"ok": True, "value": after_val, "note": f"회계일 입력 완료 ({after_val})"}
+
+    return {"ok": False, "value": after_val, "note": f"회계일 확인 필요(요청: {accounting_date}, 현재값: {after_val})"}
 
 
 def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
@@ -765,14 +789,18 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
                     )
                     row_report["project_ok"] = bool(pres["ok"])
                     row_report["project_display"] = pres.get("display") or ""
-                    if not pres["ok"]:
+                    if pres["ok"] and pres.get("multi_match"):
+                        mc = int(pres.get("match_count") or len(pres.get("candidates") or []))
+                        if not project_candidates and pres.get("candidates"):
+                            project_candidates = pres["candidates"]
+                        row_report["note"] = f"후보 {mc}건 중 최상단 자동 선택"
+                        notice = f"프로젝트 '{req.project_code}' 검색 결과 {mc}건 중 최상단({row_report['project_display']})을 자동 선택했습니다."
+                        if notice not in warnings:
+                            warnings.append(notice)
+                    elif not pres["ok"]:
                         if "projectCode" not in invalid_fields:
                             invalid_fields.append("projectCode")
-                        if pres.get("ambiguous") and pres.get("candidates"):
-                            project_candidates = pres["candidates"]
-                            fail_fast_reason = f"'{req.project_code}'에 해당하는 프로젝트가 여러 건({len(project_candidates)}건 이상)입니다. 정확한 코드를 선택하세요."
-                        else:
-                            fail_fast_reason = f"ERP 프로젝트 목록에서 '{req.project_code}'를 찾지 못했습니다."
+                        fail_fast_reason = f"ERP 프로젝트 목록에서 '{req.project_code}'를 찾지 못했습니다."
                         row_report["note"] = fail_fast_reason
                         if not error_summary:
                             error_summary = fail_fast_reason
@@ -784,6 +812,8 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
 
             mgmt_results.append(row_report)
             proj_label = row_report["project_display"] or ("OK" if row_report["project_ok"] else (row_report["note"] or "확인필요"))
+            if row_report["project_ok"] and row_report["note"] and "최상단" in row_report["note"]:
+                proj_label = f"{proj_label} ({row_report['note']})"
             steps.append(
                 {
                     "step": f"행 {line.line_no} 관리항목",
