@@ -282,7 +282,10 @@
         </span>
       </div>
 
-      <button type="button" id="btnFillErp" class="btn accent fill-btn">▶ 오른쪽 ERP 전표 + 관리항목 자동 입력</button>
+      <div class="action-stack">
+        <button type="button" id="btnFillErp" class="btn accent fill-btn">▶ 1단계: ERP 전표 + 관리항목 입력</button>
+        <button type="button" id="btnPrepareApproval" class="btn primary fill-btn" title="전표 저장 → 전표번호 확인 → 결재상신 화면 열기 → PDF 자동 첨부 (최종 결재 상신은 직접 클릭)">▶ 2단계: 저장 → 결재상신 열기 + PDF 첨부</button>
+      </div>
 
       <div class="pdf-row">
         <button type="button" id="btnExportSettlementPdf" class="btn secondary sm">정산서 PDF</button>

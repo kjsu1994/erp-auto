@@ -590,12 +590,29 @@
     }
   }
 
+  function readVoucherSummary() {
+    const pick = (sels) => {
+      for (const s of sels) {
+        const el = document.querySelector(s);
+        if (el) return String(el.value ?? el.textContent ?? "").trim();
+      }
+      return "";
+    };
+    return {
+      slipNo: pick(["#txtSlipMstID_txt", "input[name='txtSlipMstID_txt']"]),
+      drAmt: pick(["#fltDrAmt_flt"]),
+      crAmt: pick(["#fltCrAmt_flt"]),
+      balance: pick(["#fltBalance_flt"]),
+    };
+  }
+
   window.__IMT_SPREAD__ = {
     describeInstances,
     getCellRectInFrame,
     readRows,
     readInternalCodes,
     readIdentity,
+    readVoucherSummary,
     findAccountingDateRect,
     findCodeHelpModal,
     findCodeHelpTarget,

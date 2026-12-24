@@ -376,10 +376,15 @@ input.field-error, select.field-error, textarea.field-error {
 .sum-sub { font-size: 11.5px; color: var(--muted); }
 .sum-sub strong { color: var(--text); }
 
+.action-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .fill-btn {
   width: 100%;
-  padding: 10px 14px;
-  font-size: 13.5px;
+  padding: 9px 12px;
+  font-size: 13px;
 }
 .pdf-row {
   display: flex;

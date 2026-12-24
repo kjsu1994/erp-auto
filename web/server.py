@@ -32,6 +32,7 @@ from core.preferences import (
     resolve_output_dir_with_fallback,
     save_preferences,
 )
+from erp.approval_workflow import save_and_prepare_approval
 from erp.browser_manager import ErpBrowserManager
 from erp.voucher_filler import fill_voucher_in_context, inspect_context, save_probe_report
 
@@ -267,4 +268,63 @@ def api_erp_fill(req: FillVoucherRequest) -> dict[str, Any]:
         result = browser_mgr.execute(lambda: fill_voucher_in_context(browser_mgr.get_context_unlocked(), req))
         return result
     except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/erp/prepare-approval")
+async def api_erp_prepare_approval(
+    draft_json: str = Form(...),
+    output_dir: str = Form(""),
+    existing_pdf_path: str = Form(""),
+    files: list[UploadFile] = File(default=[]),
+) -> dict[str, Any]:
+    """
+    Step 2: Ensure PDF (merged bundle if evidence files attached, else settlement PDF) exists,
+    then Save voucher -> verify slip_no -> open 결재상신 -> attach PDF -> STOP before final 결재 상신!
+    """
+    try:
+        draft = SettlementDraft.model_validate_json(draft_json)
+        calc = calculate_settlement(draft)
+
+        pdf_to_attach: Path | None = None
+        if existing_pdf_path.strip():
+            cand = Path(existing_pdf_path.strip())
+            if cand.is_file():
+                pdf_to_attach = cand
+
+        generated_notice = ""
+        if pdf_to_attach is None:
+            prefs = load_preferences()
+            target_dir, fallback_notice = resolve_output_dir_with_fallback(output_dir.strip() or prefs["output_dir"])
+            html = render_settlement_html(draft, calc)
+            settlement_pdf = browser_mgr.render_pdf_bytes(html)
+            try:
+                settlement_path, bundle_path = build_output_paths(draft, target_dir)
+                settlement_path.write_bytes(settlement_pdf)
+            except OSError as write_exc:
+                logging.warning("Approval PDF write failed at %s: %s — retrying fallback", target_dir, write_exc)
+                fb_dir, _ = resolve_output_dir_with_fallback(str(Path.home() / "Downloads"))
+                settlement_path, bundle_path = build_output_paths(draft, fb_dir)
+                settlement_path.write_bytes(settlement_pdf)
+                fallback_notice = f"기본 폴더 쓰기 실패로 {fb_dir}에 저장했습니다."
+
+            attachments: list[tuple[str, bytes]] = []
+            for upload in files:
+                if upload.filename:
+                    attachments.append((upload.filename, await upload.read()))
+            if attachments:
+                merged = merge_pdfs(settlement_pdf, attachments)
+                bundle_path.write_bytes(merged)
+                pdf_to_attach = bundle_path
+            else:
+                pdf_to_attach = settlement_path
+            generated_notice = fallback_notice
+
+        result = browser_mgr.execute(
+            lambda: save_and_prepare_approval(browser_mgr.get_context_unlocked(), pdf_to_attach)
+        )
+        result["fallback_notice"] = generated_notice
+        return result
+    except Exception as exc:
+        logging.exception("Prepare approval workflow failed")
         raise HTTPException(status_code=400, detail=str(exc))

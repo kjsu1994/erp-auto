@@ -11,6 +11,12 @@
 </head>
 <body>
   <div class="shell-header">SystemEver ESS회계 (Mock MDI Shell)</div>
+  <div id="messagePopup" class="msgWrap" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.3); z-index:999;">
+    <div id="messageBoxInfo" class="msgBox Info" style="background:#fff; width:360px; margin:120px auto; padding:16px; border:1px solid #333;">
+      <div class="msgContent" id="msgContent">자료가 저장되었습니다.</div>
+      <button id="msgBtnOk" onclick="document.getElementById('messagePopup').style.display='none'">확인</button>
+    </div>
+  </div>
   <iframe id="voucherFrame" srcdoc='
 <!doctype html>
 <html lang="ko">
@@ -34,11 +40,20 @@
   </style>
 </head>
 <body>
+  <ul id="tlbPage_tbl" class="ulToolbar" style="display:flex; gap:8px; list-style:none; padding:4px 0; margin:0 0 8px;">
+    <li type="13" col="3"><a href="javascript:;" role="button" onclick="window.__doSave()">저장</a></li>
+    <li type="15" col="7" class="Dis"><a href="javascript:;" role="button" onclick="window.__doDelete()">삭제</a></li>
+    <li type="115" col="33"><a href="javascript:;" role="button" onclick="window.__doApproval()">결재상신</a></li>
+  </ul>
   <div class="top-bar">
+    <span>전표번호: <input id="txtSlipMstID_txt" value="" readonly style="width:120px;"></span>
     <span>기표부서: 위성사업</span>
     <span>기표자: 김진수</span>
     <label>회계일 <input id="txtAccDate" value="2026-12-01"></label>
-    <button id="btnSave" onclick="window.__SAVE_CLICKED__ = true;">저장</button>
+    <span>차변 <input id="fltDrAmt_flt" value="0" readonly style="width:70px;"></span>
+    <span>대변 <input id="fltCrAmt_flt" value="0" readonly style="width:70px;"></span>
+    <span>차액 <input id="fltBalance_flt" value="0" readonly style="width:50px;"></span>
+    <button id="btnSave" onclick="window.__SAVE_CLICKED__ = true;">저장(구)</button>
   </div>
 
   <!-- Hidden editor/clipboard sink just like GrapeCity SpreadJS -->
@@ -164,7 +179,35 @@
       });
       // Simulate SystemEver quirk where vendor column stays blank after paste on row 1
       main.sheet.setValue(start.r + 1, 10, "");
+      window.__recalcTotals();
     });
+
+    window.__SAVE_CALL_COUNT__ = 0;
+    window.__recalcTotals = () => {
+      let dr = 0, cr = 0;
+      for (const row of main.sheet._data) {
+        dr += Number(String(row[4] || "").replace(/,/g, "")) || 0;
+        cr += Number(String(row[5] || "").replace(/,/g, "")) || 0;
+      }
+      document.getElementById("fltDrAmt_flt").value = dr.toLocaleString("en-US");
+      document.getElementById("fltCrAmt_flt").value = cr.toLocaleString("en-US");
+      document.getElementById("fltBalance_flt").value = String(dr - cr);
+    };
+    window.__doSave = () => {
+      window.__SAVE_CALL_COUNT__ += 1;
+      document.getElementById("txtSlipMstID_txt").value = "20261217-00099";
+      const delLi = document.querySelector("#tlbPage_tbl li[type=\"15\"]");
+      if (delLi) delLi.classList.remove("Dis");
+      const pop = window.parent.document.getElementById("messagePopup");
+      if (pop) pop.style.display = "block";
+    };
+    window.__doDelete = () => {
+      document.getElementById("txtSlipMstID_txt").value = "";
+    };
+    window.__doApproval = () => {
+      const dlg = window.parent.document.getElementById("devDlgArea");
+      if (dlg) dlg.style.display = "block";
+    };
 
     mgmt.host.addEventListener("dblclick", (e) => {
       const hit = mgmt.sheet._hitTest(e.clientX, e.clientY);
@@ -213,5 +256,37 @@
 </body>
 </html>
   '></iframe>
+  <div id="devDlgArea" class="modalCommonDlg devDlgArea" style="display:none; position:fixed; inset:40px; background:#fff; border:2px solid #1d4ed8; z-index:900;">
+    <button class="btnClose" title="닫기" onclick="document.getElementById('devDlgArea').style.display='none'">닫기</button>
+    <iframe id="approvalFrame" style="width:100%; height:90%; border:none;" srcdoc='
+<!doctype html>
+<html lang="ko">
+<head><meta charset="utf-8"><style>body{font-family:sans-serif;padding:16px;} .uploadFileList{list-style:none;padding:0;}</style></head>
+<body>
+  <h3>전표(ERP결재)</h3>
+  <div class="fileUpload">
+    <div id="akFileUpload344" class="upload">
+      <input type="file" id="akFileUpload344_file" multiple style="display:none;">
+      <div id="akFileUpload344_noFile" class="uploadNoFile">Drag &amp; Drop</div>
+      <ul id="akFileUpload344_ul" class="uploadFileList"></ul>
+      <a id="akFileUpload344_add" class="btnAddFile" href="javascript:;">파일 첨부</a>
+    </div>
+  </div>
+  <button id="btnLiteGWSave" class="btnDefault" onclick="window.__FINAL_SUBMIT_CLICKED__ = true;">결재 상신</button>
+  <script>
+    window.__FINAL_SUBMIT_CLICKED__ = false;
+    document.getElementById("akFileUpload344_file").addEventListener("change", function(e) {
+      const ul = document.getElementById("akFileUpload344_ul");
+      for (const f of e.target.files) {
+        const li = document.createElement("li");
+        li.textContent = f.name;
+        ul.appendChild(li);
+      }
+    });
+  </script>
+</body>
+</html>
+    '></iframe>
+  </div>
 </body>
 </html>

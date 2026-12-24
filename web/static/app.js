@@ -6,6 +6,7 @@ const state = {
   evidenceFiles: [],
   lastCalc: null,
   lastOutputPath: "",
+  lastPdfSignature: "",
   recentProjects: [],
   calcTimer: null,
   busy: false,
@@ -310,6 +311,11 @@ function setFooterNote(cls, text) {
   el.title = text;
 }
 
+function currentDraftSignature(draft) {
+  const fileSig = state.evidenceFiles.map((f) => `${f.name}:${f.size}`).join("|");
+  return JSON.stringify(draft) + "||" + fileSig;
+}
+
 async function exportPdf(mode) {
   if (state.busy) return;
   const draft = collectDraft();
@@ -334,6 +340,7 @@ async function exportPdf(mode) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "PDF 생성 실패");
     state.lastOutputPath = data.primary_path;
+    state.lastPdfSignature = currentDraftSignature(draft);
     $("btnOpenOutputFolder").classList.remove("hidden");
     $("btnCopyOutputPath").classList.remove("hidden");
     const msg = data.fallback_notice
@@ -502,7 +509,56 @@ async function fillErp() {
   } finally {
     state.busy = false;
     btn.disabled = false;
-    btn.textContent = "▶ 오른쪽 ERP 전표 + 관리항목 자동 입력";
+    btn.textContent = "▶ 1단계: ERP 전표 + 관리항목 입력";
+  }
+}
+
+async function prepareApproval() {
+  if (state.busy) return;
+  hideErpAlert();
+  const draft = collectDraft();
+  const btn = $("btnPrepareApproval");
+  const btnFill = $("btnFillErp");
+  state.busy = true;
+  btn.disabled = true;
+  btnFill.disabled = true;
+  btn.textContent = "전표 저장 · 결재상신 화면 열기 · PDF 첨부 중...";
+  setFooterNote("", "전표 저장 및 전자결재 PDF 첨부를 진행 중입니다...");
+
+  const form = new FormData();
+  form.append("draft_json", JSON.stringify(draft));
+  form.append("output_dir", $("outputDir").value.trim());
+  const canReusePdf =
+    Boolean(state.lastOutputPath) && state.lastPdfSignature === currentDraftSignature(draft);
+  form.append("existing_pdf_path", canReusePdf ? state.lastOutputPath : "");
+  state.evidenceFiles.forEach((f) => form.append("files", f, f.name));
+
+  try {
+    const res = await fetch("/api/erp/prepare-approval", { method: "POST", body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "결재상신 준비 실패");
+    renderSteps(data.steps);
+    if (data.pdf_path) {
+      state.lastOutputPath = data.pdf_path;
+      state.lastPdfSignature = currentDraftSignature(draft);
+      $("btnOpenOutputFolder").classList.remove("hidden");
+      $("btnCopyOutputPath").classList.remove("hidden");
+    }
+    if (data.success) {
+      hideErpAlert();
+      setFooterNote("ok", data.note || "결재 준비 완료! 오른쪽 화면에서 [수신(팀장)] 확인 후 [결재 상신]을 클릭하세요.");
+    } else {
+      showErpAlert("결재상신 준비 확인 필요", data.note || "오른쪽 ERP 화면을 확인해 주세요.");
+      setFooterNote("error", data.note || "결재상신 준비 확인 필요");
+    }
+  } catch (err) {
+    showErpAlert("결재상신 준비 중단", err.message);
+    setFooterNote("error", err.message);
+  } finally {
+    state.busy = false;
+    btn.disabled = false;
+    btnFill.disabled = false;
+    btn.textContent = "▶ 2단계: 저장 → 결재상신 열기 + PDF 첨부";
   }
 }
 
@@ -724,6 +780,7 @@ function bindEvents() {
   });
   $("btnSaveProbe").addEventListener("click", () => inspectErp(true, false));
   $("btnFillErp").addEventListener("click", fillErp);
+  $("btnPrepareApproval").addEventListener("click", prepareApproval);
   $("btnFixField").addEventListener("click", () => {
     const target = state.fixFieldId ? $(state.fixFieldId) : $("projectCode");
     if (target) {
