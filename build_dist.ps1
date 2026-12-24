@@ -20,9 +20,9 @@ if (-not (Test-Path $PyInstallerExe)) {
 }
 
 Write-Host '[3/4] Building standalone EXE into dist\ (no .py source exposed)...'
+$LocalOut = Join-Path $WorkDir 'out'
 if (Test-Path $WorkDir) { Remove-Item -LiteralPath $WorkDir -Recurse -Force }
-if (Test-Path $DistDir) { Remove-Item -LiteralPath $DistDir -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $WorkDir, $DistDir | Out-Null
+New-Item -ItemType Directory -Force -Path $WorkDir, $LocalOut, $DistDir | Out-Null
 
 Push-Location $RepoDir
 try {
@@ -31,8 +31,9 @@ try {
         --clean `
         --onefile `
         --noconsole `
+        --icon "$RepoDir\web\static\logo.ico" `
         --name "출장외근정산자동화" `
-        --distpath "$DistDir" `
+        --distpath "$LocalOut" `
         --workpath "$WorkDir\build" `
         --specpath "$WorkDir" `
         --collect-all playwright `
@@ -58,6 +59,7 @@ try {
 }
 
 $ExePath = Join-Path $DistDir '출장외근정산자동화.exe'
+Copy-Item -LiteralPath (Join-Path $LocalOut '출장외근정산자동화.exe') -Destination $ExePath -Force
 Write-Host "[4/4] Verifying built executable: $ExePath"
 $proc = Start-Process -FilePath $ExePath -ArgumentList '--check' -Wait -PassThru
 if ($proc.ExitCode -ne 0) {
