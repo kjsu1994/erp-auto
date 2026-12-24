@@ -7,12 +7,15 @@ from pathlib import Path
 from typing import Any
 
 from core.models import SettlementCalculation, SettlementDraft, VoucherLine
+from core.paths import get_resource_root, get_runtime_root
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-RULES_PATH = BASE_DIR / "config" / "rules.json"
+RULES_PATH = get_resource_root() / "config" / "rules.json"
 
 
-def load_rules(path: Path = RULES_PATH) -> dict[str, Any]:
+def load_rules(path: Path | None = None) -> dict[str, Any]:
+    if path is None:
+        override = get_runtime_root() / "rules.json"
+        path = override if override.exists() else RULES_PATH
     with path.open("r", encoding="utf-8") as f:
         return json.load(f)
 

@@ -9,8 +9,9 @@ from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
 from core.models import SettlementCalculation, SettlementDraft
+from core.paths import get_resource_root
 
-TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "web" / "templates"
+TEMPLATES_DIR = get_resource_root() / "web" / "templates"
 _jinja = Environment(
     loader=FileSystemLoader(str(TEMPLATES_DIR)),
     autoescape=select_autoescape(["html"]),

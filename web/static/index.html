@@ -3,362 +3,296 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>IMT 출장·외근 정산 &amp; ERP 자동 입력</title>
+  <title>IMT 출장·외근 정산 자동화</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-left">
-      <div class="brand">
-        <span class="brand-badge">IMT</span>
-        <div>
-          <h1>출장·외근 정산 자동화</h1>
-          <p>SystemEver ESS회계 전표입력 · 안전 모드(저장·결재상신 수동)</p>
+  <div class="panel-shell">
+    <!-- STICKY TOP HEADER -->
+    <header class="panel-header">
+      <div class="header-row-1">
+        <div class="segmented" id="kindToggle" role="group" aria-label="정산 유형">
+          <button type="button" class="seg-btn active" data-value="field_work">외근</button>
+          <button type="button" class="seg-btn" data-value="business_trip">출장</button>
+        </div>
+
+        <div class="segmented" id="siteToggle" role="group" aria-label="ERP 사이트">
+          <button type="button" class="seg-btn active" data-value="pms">세종 PMS</button>
+          <button type="button" class="seg-btn" data-value="mfg">대전 MFG</button>
+        </div>
+
+        <div class="header-icons">
+          <button type="button" id="btnAutoLoginSettings" class="btn ghost xs">자동로그인</button>
+          <button type="button" id="btnArrangeWindows" class="btn ghost xs" title="좌측 입력창과 우측 ERP 창을 나란히 정렬">창 정렬</button>
         </div>
       </div>
 
-      <div class="segmented" id="kindToggle" role="group" aria-label="정산 유형">
-        <button type="button" class="seg-btn active" data-value="field_work">외근</button>
-        <button type="button" class="seg-btn" data-value="business_trip">출장</button>
-      </div>
-
-      <div class="segmented" id="siteToggle" role="group" aria-label="ERP 사이트">
-        <button type="button" class="seg-btn active" data-value="pms">세종 PMS</button>
-        <button type="button" class="seg-btn" data-value="mfg">대전 MFG</button>
-      </div>
-    </div>
-
-    <div class="topbar-right">
-      <span id="erpBadge" class="badge pending">ERP 탭 확인 중</span>
-      <button type="button" id="btnAutoLoginSettings" class="btn ghost">자동 로그인 설정</button>
-      <button type="button" id="btnLaunchErp" class="btn primary-outline">ERP 탭으로 이동</button>
-      <button type="button" id="btnInspectErp" class="btn ghost">연결 확인</button>
-      <button type="button" id="btnFullscreen" class="btn ghost" title="전체화면 전환 (Esc로 해제)">전체화면</button>
-    </div>
-  </header>
-
-  <!-- 3-STEP WORKFLOW STEPPER -->
-  <nav class="stepper" aria-label="진행 단계">
-    <div id="stepPill1" class="step-pill active">
-      <span class="pill-dot">1</span>
-      <span class="pill-label">ERP 연결 · 전표입력 열기</span>
-      <span id="stepState1" class="pill-state">대기</span>
-    </div>
-    <span class="step-arrow">→</span>
-    <div id="stepPill2" class="step-pill">
-      <span class="pill-dot">2</span>
-      <span class="pill-label">정산 내용 입력 · PDF 출력</span>
-      <span id="stepState2" class="pill-state">입력 중</span>
-    </div>
-    <span class="step-arrow">→</span>
-    <div id="stepPill3" class="step-pill">
-      <span class="pill-dot">3</span>
-      <span class="pill-label">ERP 원클릭 자동 입력 · 확인 후 저장</span>
-      <span id="stepState3" class="pill-state">대기</span>
-    </div>
-  </nav>
-
-  <main class="workspace">
-    <!-- LEFT COLUMN: STEP 1 INPUT -->
-    <section class="col-left">
-      <div class="card">
-        <div class="card-head">
-          <h2><span class="step-num">1</span> 정산 입력</h2>
-          <div class="head-tools">
-            <button type="button" id="btnResetDraft" class="btn ghost xs" title="사용자 정보·유류단가는 유지하고 정산 내용만 비웁니다">새 정산</button>
-            <label class="excel-upload-btn" title="기존 외근/출장정산서 xlsm 파일을 불러옵니다">
-              엑셀 불러오기
-              <input type="file" id="excelFileInput" accept=".xlsm,.xlsx" hidden>
-            </label>
-          </div>
-        </div>
-
-        <!-- Auto-filled profile strip -->
-        <div class="profile-strip">
-          <div class="grid-3">
-            <label>이름 *
-              <input id="employeeName" placeholder="자동 감지" autocomplete="off">
-            </label>
-            <label>귀속부서 *
-              <input id="departmentName" placeholder="자동 감지" autocomplete="off">
-            </label>
-            <label>계정 구분
-              <select id="accountClassMode">
-                <option value="auto">자동(부서 기준)</option>
-                <option value="je">제조(제)</option>
-                <option value="pan">판관(판)</option>
-              </select>
-            </label>
-          </div>
-        </div>
-
-        <!-- When & Where -->
-        <div class="form-section">
-          <div class="grid-2">
-            <label>출발일 *
-              <input id="startDate" type="date">
-            </label>
-            <label>복귀일 * (회계일)
-              <input id="endDate" type="date">
-            </label>
-            <label>출발시간
-              <input id="departureTime" type="time">
-            </label>
-            <label>도착시간
-              <input id="arrivalTime" type="time">
-            </label>
-          </div>
-          <label class="mt-8" id="lblDestination">외근지 *
-            <input id="destination" placeholder="예: 한국항공우주연구원(대전)">
+      <div class="header-row-2">
+        <button type="button" id="erpBadge" class="badge pending clickable" title="클릭하여 ERP 연결 상태를 다시 확인합니다">
+          ● ERP 연결 확인 중
+        </button>
+        <div class="header-tools">
+          <button type="button" id="btnLaunchErp" class="btn ghost xs" title="오른쪽 ERP 창을 열거나 앞으로 가져옵니다">ERP 창</button>
+          <button type="button" id="btnResetDraft" class="btn ghost xs" title="작성자·유류단가 유지하고 정산 내용만 초기화">새 정산</button>
+          <label class="excel-upload-btn" title="기존 외근/출장정산서 xlsm 불러오기">
+            엑셀
+            <input type="file" id="excelFileInput" accept=".xlsm,.xlsx" hidden>
           </label>
         </div>
+      </div>
+    </header>
 
-        <!-- Project & Result -->
-        <div class="form-section">
-          <div class="grid-2">
-            <label>프로젝트 코드 *
-              <input id="projectCode" placeholder="예: CKS-26-002">
-            </label>
-            <label>프로젝트명 *
-              <input id="projectName" placeholder="예: 위성간 라우팅 시험장치">
-            </label>
-          </div>
-          <div id="recentProjects" class="chips-row"></div>
-
-          <label class="mt-8" id="lblResult">외근 결과 *
-            <textarea id="result" rows="2" placeholder="수행 업무 및 결과를 입력하세요"></textarea>
+    <!-- SCROLLABLE MIDDLE FORM -->
+    <main class="panel-body">
+      <!-- Auto-filled Profile Strip -->
+      <section class="profile-strip">
+        <div class="grid-3">
+          <label>이름 *
+            <input id="employeeName" placeholder="자동 감지" autocomplete="off">
+          </label>
+          <label>귀속부서 *
+            <input id="departmentName" placeholder="자동 감지" autocomplete="off">
+          </label>
+          <label>계정 구분
+            <select id="accountClassMode">
+              <option value="auto">자동(부서)</option>
+              <option value="je">제조(제)</option>
+              <option value="pan">판관(판)</option>
+            </select>
           </label>
         </div>
+      </section>
 
-        <!-- Business trip accommodation section -->
-        <div class="form-section hidden" id="tripOnlySection">
-          <div class="section-label">출장 숙박</div>
+      <!-- When & Where -->
+      <section class="card">
+        <div class="grid-2">
+          <label>출발일 *
+            <input id="startDate" type="date">
+          </label>
+          <label>복귀일 * (회계일)
+            <input id="endDate" type="date">
+          </label>
+          <label>출발시간
+            <input id="departureTime" type="time">
+          </label>
+          <label>도착시간
+            <input id="arrivalTime" type="time">
+          </label>
+        </div>
+        <label class="mt-8" id="lblDestination">외근지 *
+          <input id="destination" placeholder="예: 한국항공우주연구원(대전)">
+        </label>
+      </section>
+
+      <!-- Project & Result -->
+      <section class="card">
+        <div class="grid-2">
+          <label>프로젝트 코드 *
+            <input id="projectCode" placeholder="예: CKS-26-002">
+          </label>
+          <label>프로젝트명 *
+            <input id="projectName" placeholder="예: 위성간 라우팅 시험장치">
+          </label>
+        </div>
+        <div id="recentProjects" class="chips-row"></div>
+        <label class="mt-8" id="lblResult">외근 결과 *
+          <textarea id="result" rows="2" placeholder="수행 업무 및 결과를 입력하세요"></textarea>
+        </label>
+      </section>
+
+      <!-- Business Trip Accommodation (only visible in business_trip mode) -->
+      <section class="card hidden" id="tripOnlySection">
+        <div class="section-label">출장 숙박</div>
+        <div class="grid-2">
+          <label>숙박 지역
+            <select id="accommodationRegion">
+              <option value="서울·경기">서울·경기 (70,000/박)</option>
+              <option value="기타지역">기타지역 (60,000/박)</option>
+              <option value="도서·특수지역">도서·특수 (실비)</option>
+            </select>
+          </label>
+          <label>도서·특수 실비(원)
+            <input id="specialAccommodationCost" type="number" min="0" step="100" value="0">
+          </label>
+        </div>
+      </section>
+
+      <!-- Vehicle & Live Breakdown -->
+      <section class="card">
+        <div class="section-label">자차 유류비 &amp; 감가상각</div>
+        <div class="grid-3">
+          <label>주행거리(km)
+            <input id="distanceKm" type="number" min="0" step="0.1" value="0">
+          </label>
+          <label>차량 연료
+            <select id="fuelType">
+              <option value="휘발유·경유">휘발유·경유</option>
+              <option value="가스">가스</option>
+              <option value="전기">전기</option>
+            </select>
+          </label>
+          <label>유류단가(원)
+            <input id="fuelUnitPrice" type="number" min="0" step="1" value="0">
+          </label>
+        </div>
+        <div id="breakdownGrid" class="breakdown-grid mt-8"></div>
+        <div id="calcWarnings" class="warn-box hidden"></div>
+      </section>
+
+      <!-- Accordion 1: Extra Expenses -->
+      <details class="accordion">
+        <summary>
+          <span>통행료 · 대중교통 · 기타 실비</span>
+          <span id="extraCostBadge" class="acc-badge hidden">0원</span>
+        </summary>
+        <div class="accordion-body">
           <div class="grid-2">
-            <label>숙박 지역
-              <select id="accommodationRegion">
-                <option value="서울·경기">서울·경기 (70,000원/박)</option>
-                <option value="기타지역">기타지역 (60,000원/박)</option>
-                <option value="도서·특수지역">도서·특수지역 (실비)</option>
+            <label>통행료 (원)
+              <input id="tollAmount" type="number" min="0" step="100" value="0">
+            </label>
+            <label>통행료 내역
+              <input id="tollDetail" placeholder="예: 고속도로 통행료">
+            </label>
+            <label>기타 실비 (원)
+              <input id="otherAmount" type="number" min="0" step="100" value="0">
+            </label>
+            <label>기타 내역
+              <input id="otherDetail" placeholder="예: 주차비">
+            </label>
+          </div>
+          <div class="section-label mt-10">대중교통 (최대 3건)</div>
+          <div class="transit-list">
+            <div class="transit-row">
+              <select class="transit-mode">
+                <option value="">선택 안 함</option>
+                <option>고속버스</option><option>시외버스</option><option>기차</option>
+                <option>항공</option><option>택시</option><option>기타</option>
               </select>
-            </label>
-            <label>도서·특수 숙박 실비(원)
-              <input id="specialAccommodationCost" type="number" min="0" step="100" value="0">
-            </label>
+              <input class="transit-amount" type="number" min="0" step="100" placeholder="금액(원)">
+            </div>
+            <div class="transit-row">
+              <select class="transit-mode">
+                <option value="">선택 안 함</option>
+                <option>고속버스</option><option>시외버스</option><option>기차</option>
+                <option>항공</option><option>택시</option><option>기타</option>
+              </select>
+              <input class="transit-amount" type="number" min="0" step="100" placeholder="금액(원)">
+            </div>
+            <div class="transit-row">
+              <select class="transit-mode">
+                <option value="">선택 안 함</option>
+                <option>고속버스</option><option>시외버스</option><option>기차</option>
+                <option>항공</option><option>택시</option><option>기타</option>
+              </select>
+              <input class="transit-amount" type="number" min="0" step="100" placeholder="금액(원)">
+            </div>
           </div>
         </div>
+      </details>
 
-        <!-- Fuel & Depreciation -->
-        <div class="form-section">
-          <div class="section-label">자차 유류비 &amp; 감가상각</div>
-          <div class="grid-3">
-            <label>주행거리 (km)
-              <input id="distanceKm" type="number" min="0" step="0.1" value="0">
-            </label>
-            <label>차량 연료
-              <select id="fuelType">
-                <option value="휘발유·경유">휘발유·경유 (9km/L)</option>
-                <option value="가스">가스 (7km/L)</option>
-                <option value="전기">전기 (5km/kWh)</option>
+      <!-- Accordion 2: Evidence Files for Bundled PDF -->
+      <details class="accordion" open>
+        <summary>
+          <span>증빙 첨부 (출장·외근계 / 영수증)</span>
+          <span id="evidenceCountBadge" class="acc-badge hidden">0개</span>
+        </summary>
+        <div class="accordion-body">
+          <div class="dropzone" id="evidenceDropzone">
+            <p><strong>PDF · 이미지</strong>를 끌어다 놓거나 클릭해 첨부</p>
+            <span class="muted">정산서 단독 PDF는 첨부 없이 바로 출력 가능</span>
+            <input type="file" id="evidenceFileInput" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp" hidden>
+          </div>
+          <ul id="evidenceList" class="file-chips"></ul>
+        </div>
+      </details>
+
+      <!-- Accordion 3: Multi-day FieldWork & Advanced Options -->
+      <details class="accordion">
+        <summary>세부 옵션 (다일 외근 · 직원유형 · 적요 · 저장폴더)</summary>
+        <div class="accordion-body">
+          <div id="fieldWorkMultiDayBox">
+            <div class="section-label">2~5일차 외근 출발시간 (13시 이후 출발일만 입력)</div>
+            <div class="grid-2">
+              <label>2일차<input class="later-time" type="time"></label>
+              <label>3일차<input class="later-time" type="time"></label>
+              <label>4일차<input class="later-time" type="time"></label>
+              <label>5일차<input class="later-time" type="time"></label>
+            </div>
+          </div>
+
+          <div class="grid-2 mt-10">
+            <label>직원 유형
+              <select id="employeeType">
+                <option value="일반">일반</option>
+                <option value="재택근무자">재택근무자</option>
+                <option value="식대정액 외부근무자">식대정액 외부근무자</option>
               </select>
             </label>
-            <label>유류단가 (원)
-              <input id="fuelUnitPrice" type="number" min="0" step="1" value="0">
-            </label>
-          </div>
-        </div>
-
-        <!-- Optional accordions -->
-        <details class="accordion">
-          <summary>통행료 · 대중교통 · 기타 실비 (해당 시 펼치기)</summary>
-          <div class="accordion-body">
-            <div class="grid-2">
-              <label>통행료 (원)
-                <input id="tollAmount" type="number" min="0" step="100" value="0">
-              </label>
-              <label>통행료 내역
-                <input id="tollDetail" placeholder="예: 고속도로 통행료">
-              </label>
-              <label>기타 실비 (원)
-                <input id="otherAmount" type="number" min="0" step="100" value="0">
-              </label>
-              <label>기타 내역
-                <input id="otherDetail" placeholder="예: 주차비">
-              </label>
-            </div>
-            <div class="section-label mt-10">대중교통 이용 시 (최대 3건)</div>
-            <div class="transit-list">
-              <div class="transit-row">
-                <select class="transit-mode">
-                  <option value="">선택 안 함</option>
-                  <option>고속버스</option><option>시외버스</option><option>기차</option>
-                  <option>항공</option><option>택시</option><option>기타</option>
-                </select>
-                <input class="transit-amount" type="number" min="0" step="100" placeholder="금액(원)">
-              </div>
-              <div class="transit-row">
-                <select class="transit-mode">
-                  <option value="">선택 안 함</option>
-                  <option>고속버스</option><option>시외버스</option><option>기차</option>
-                  <option>항공</option><option>택시</option><option>기타</option>
-                </select>
-                <input class="transit-amount" type="number" min="0" step="100" placeholder="금액(원)">
-              </div>
-              <div class="transit-row">
-                <select class="transit-mode">
-                  <option value="">선택 안 함</option>
-                  <option>고속버스</option><option>시외버스</option><option>기차</option>
-                  <option>항공</option><option>택시</option><option>기타</option>
-                </select>
-                <input class="transit-amount" type="number" min="0" step="100" placeholder="금액(원)">
-              </div>
-            </div>
-          </div>
-        </details>
-
-        <details class="accordion" id="fieldWorkMultiDayAccordion">
-          <summary>여러 날 외근 시 2~5일차 출발시간 (오후 13시 이후 출발일만 입력)</summary>
-          <div class="accordion-body grid-2">
-            <label>2일차 출발<input class="later-time" type="time"></label>
-            <label>3일차 출발<input class="later-time" type="time"></label>
-            <label>4일차 출발<input class="later-time" type="time"></label>
-            <label>5일차 출발<input class="later-time" type="time"></label>
-          </div>
-        </details>
-
-        <details class="accordion">
-          <summary>세부 옵션 (직원유형 · 0원 행 유지 · 저장 폴더)</summary>
-          <div class="accordion-body">
-            <div class="grid-2">
-              <label>직원 유형
-                <select id="employeeType">
-                  <option value="일반">일반</option>
-                  <option value="재택근무자">재택근무자</option>
-                  <option value="식대정액 외부근무자">식대정액 외부근무자</option>
-                </select>
-              </label>
-              <label class="checkbox-label">
-                <input type="checkbox" id="includeZeroPairs">
-                0원 분개 쌍도 4행 모두 포함
-              </label>
-            </div>
-            <label class="mt-8">PDF 저장 폴더 (상대경로 가능, 예: . 또는 ./출력)
+            <label>PDF 저장 폴더
               <input id="outputDir" placeholder=". (현재 실행 폴더)">
             </label>
           </div>
-        </details>
-      </div>
-    </section>
 
-    <!-- RIGHT COLUMN: STEP 2 PREVIEW + PDF + STEP 3 ERP FILL -->
-    <section class="col-right">
-      <!-- STEP 2A: REALTIME CALC SUMMARY -->
-      <div class="card">
-        <div class="card-head">
-          <h2><span class="step-num">2</span> 실시간 계산 &amp; ERP 전표 미리보기</h2>
-          <div class="total-pill">
-            합계 <strong id="sumTotal">0원</strong>
-          </div>
-        </div>
-
-        <div id="breakdownGrid" class="breakdown-grid"></div>
-
-        <div class="credit-split">
-          <span class="split-item">개인카드(신용카드-개인): <strong id="sumPersonalCard">0원</strong></span>
-          <span class="split-item">식대·감가상각외(수취제외대상): <strong id="sumOtherCredit">0원</strong></span>
-          <span class="split-item">회계일: <strong id="previewAccDate">-</strong></span>
-        </div>
-
-        <div id="calcWarnings" class="warn-box hidden"></div>
-
-        <div class="table-wrap">
-          <table class="voucher-table" id="voucherTable">
-            <thead>
-              <tr>
-                <th>행번호</th>
-                <th>계정과목</th>
-                <th>비용구분</th>
-                <th>계정세목</th>
-                <th class="num">차변금액</th>
-                <th class="num">대변금액</th>
-                <th>적요</th>
-                <th>증빙</th>
-                <th>귀속부서</th>
-                <th>코스트센터</th>
-                <th>거래처</th>
-              </tr>
-            </thead>
-            <tbody id="voucherTbody"></tbody>
-          </table>
-        </div>
-
-        <div class="mgmt-preview-bar">
-          <div>
-            <strong>하단 관리항목정보 자동 입력 대상:</strong>
-            거래처 = <code id="mgmtVendorPreview">-</code> ·
-            프로젝트번호 = <code id="mgmtProjectPreview">-</code>
-          </div>
-          <button type="button" id="btnCopyTsv" class="btn ghost sm">TSV 복사</button>
-        </div>
-      </div>
-
-      <!-- STEP 2B: PDF OUTPUT & EVIDENCE BUNDLE -->
-      <div class="card">
-        <div class="card-head">
-          <h2><span class="step-num">2-B</span> 정산서 PDF 출력 &amp; 증빙 병합</h2>
-          <button type="button" id="btnPreviewPdf" class="btn ghost sm">양식 미리보기</button>
-        </div>
-
-        <div class="dropzone" id="evidenceDropzone">
-          <p><strong>출장(외근)계 · 영수증(PDF/이미지)</strong>을 끌어다 놓거나 클릭해 추가하세요.</p>
-          <span class="muted">정산서 단독 PDF만 필요하면 첨부 없이 바로 출력할 수 있습니다.</span>
-          <input type="file" id="evidenceFileInput" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp" hidden>
-        </div>
-        <ul id="evidenceList" class="file-chips"></ul>
-
-        <div class="action-row">
-          <button type="button" id="btnExportSettlementPdf" class="btn secondary">정산서 PDF 출력</button>
-          <button type="button" id="btnExportBundlePdf" class="btn primary">통합 증빙 PDF 만들기</button>
-          <button type="button" id="btnOpenOutputFolder" class="btn ghost hidden">폴더 열기</button>
-          <button type="button" id="btnCopyOutputPath" class="btn ghost hidden">경로 복사</button>
-        </div>
-        <div id="pdfStatus" class="status-note hidden"></div>
-      </div>
-
-      <!-- STEP 3: ERP AUTO FILL -->
-      <div class="card erp-action-card">
-        <div class="card-head">
-          <h2><span class="step-num">3</span> ERP 원클릭 자동 입력</h2>
-          <label class="checkbox-label inline">
-            <input type="checkbox" id="chkFillManagement" checked>
-            하단 관리항목(프로젝트번호)까지 자동 입력
+          <label class="mt-8">적요 직접 지정 (비워두면 자동 생성)
+            <input id="descriptionOverride" placeholder="자동: 이름 외근비(MM-DD~MM-DD)_프로젝트코드">
           </label>
-        </div>
 
-        <p class="erp-guide">
-          옆 탭(<strong>SystemEver ERP</strong>)의 <code>전표입력</code> 화면에 <strong>회계일 → 4행 전표 → 거래처 → 하단 관리항목(프로젝트번호)</strong>까지 입력 후 내부코드 바인딩을 자동 검증합니다.
-          <strong>저장·결재상신은 직접 확인 후 클릭하세요.</strong>
-        </p>
+          <div class="opt-checks mt-8">
+            <label class="checkbox-label">
+              <input type="checkbox" id="chkFillManagement" checked>
+              하단 관리항목(프로젝트번호)까지 자동 입력
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="includeZeroPairs">
+              0원 분개 쌍도 4행 모두 포함
+            </label>
+          </div>
 
-        <div id="erpAlertBox" class="alert-card hidden">
-          <div class="alert-title" id="erpAlertTitle">확인 필요</div>
-          <div class="alert-body" id="erpAlertBody"></div>
-          <div id="erpCandidateChips" class="chips-row hidden"></div>
-          <div class="alert-actions">
-            <button type="button" id="btnFixField" class="btn primary-outline sm hidden">잘못된 항목 수정하기</button>
-            <button type="button" id="btnGoErpCheck" class="btn ghost sm">ERP 탭 확인</button>
+          <div class="mt-8">
+            <button type="button" id="btnSaveProbe" class="btn ghost xs">화면 진단 리포트 저장</button>
           </div>
         </div>
+      </details>
 
-        <div class="action-row between">
-          <button type="button" id="btnFillErp" class="btn accent lg">▶ ERP 전표 + 관리항목 자동 입력</button>
-          <button type="button" id="btnSaveProbe" class="btn ghost sm" title="문제 분석용 화면 구조 리포트 저장">진단 리포트</button>
+      <!-- Smart Alert & Step Result Feedback -->
+      <div id="erpAlertBox" class="alert-card hidden">
+        <div class="alert-title" id="erpAlertTitle">확인 필요</div>
+        <div class="alert-body" id="erpAlertBody"></div>
+        <div id="erpCandidateChips" class="chips-row hidden"></div>
+        <div class="alert-actions">
+          <button type="button" id="btnFixField" class="btn primary-outline xs hidden">해당 항목 수정</button>
+          <button type="button" id="btnGoErpCheck" class="btn ghost xs">ERP 창 보기</button>
         </div>
-
-        <div id="erpStepList" class="step-checklist hidden"></div>
-        <pre id="erpLog" class="log-box hidden"></pre>
       </div>
-    </section>
-  </main>
+
+      <div id="erpStepList" class="step-checklist hidden"></div>
+      <pre id="erpLog" class="log-box hidden"></pre>
+    </main>
+
+    <!-- STICKY BOTTOM ACTION DOCK -->
+    <footer class="panel-footer">
+      <div class="summary-bar">
+        <span class="sum-main">합계 <strong id="sumTotal">0원</strong></span>
+        <span class="sum-sub">
+          개인 <strong id="sumPersonalCard">0</strong> ·
+          식대외 <strong id="sumOtherCredit">0</strong> ·
+          <span id="previewAccDate">-</span>
+        </span>
+      </div>
+
+      <button type="button" id="btnFillErp" class="btn accent fill-btn">▶ 오른쪽 ERP 전표 + 관리항목 자동 입력</button>
+
+      <div class="pdf-row">
+        <button type="button" id="btnExportSettlementPdf" class="btn secondary sm">정산서 PDF</button>
+        <button type="button" id="btnExportBundlePdf" class="btn primary sm">통합 증빙 PDF</button>
+        <button type="button" id="btnPreviewPdf" class="btn ghost sm">미리보기</button>
+        <button type="button" id="btnOpenOutputFolder" class="btn ghost sm hidden">폴더</button>
+        <button type="button" id="btnCopyOutputPath" class="btn ghost sm hidden">경로복사</button>
+      </div>
+
+      <div id="pdfStatus" class="footer-note">저장·결재상신은 오른쪽 ERP 화면에서 확인 후 직접 클릭하세요.</div>
+    </footer>
+  </div>
 
   <!-- AUTO LOGIN SETTINGS MODAL -->
   <div id="credModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="credModalTitle">
@@ -368,7 +302,7 @@
         <button type="button" id="btnCloseCredModal" class="modal-close" aria-label="닫기">×</button>
       </div>
       <p class="muted">
-        ID/PW는 현재 PC의 본인 Windows 계정으로만 해독되는 <strong>Windows DPAPI 암호화</strong>로 로컬에만 저장됩니다(프로젝트 폴더·Git에는 저장되지 않음).
+        ID/PW는 현재 PC의 본인 Windows 계정으로만 해독되는 <strong>Windows DPAPI 암호화</strong>로 로컬에만 저장됩니다.
       </p>
       <div id="credSavedInfo" class="status-note hidden"></div>
       <div class="modal-fields">
@@ -380,14 +314,14 @@
         </label>
         <label class="checkbox-label">
           <input type="checkbox" id="credAutoLogin" checked>
-          프로그램 실행 시 자동 로그인 후 [전표입력] 화면까지 자동 이동
+          실행 시 자동 로그인 후 [전표입력] 화면까지 자동 이동
         </label>
       </div>
       <div id="credMsg" class="status-note hidden"></div>
       <div class="modal-actions">
-        <button type="button" id="btnSaveAndLogin" class="btn accent">저장 및 지금 자동 로그인</button>
+        <button type="button" id="btnSaveAndLogin" class="btn accent">저장 및 지금 로그인</button>
         <button type="button" id="btnSaveCredOnly" class="btn primary">저장만 하기</button>
-        <button type="button" id="btnDeleteCred" class="btn ghost danger hidden">저장된 계정 삭제</button>
+        <button type="button" id="btnDeleteCred" class="btn ghost danger hidden">계정 삭제</button>
       </div>
     </div>
   </div>

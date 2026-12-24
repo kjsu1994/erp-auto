@@ -20,35 +20,33 @@ def _is_ui_url(url: str) -> bool:
 
 class ErpBrowserManager:
     """
-    Owns a single Microsoft Edge browser (launched without persistent profile lock conflicts)
-    running on a dedicated worker thread.
-    Tab 1: Local settlement Web UI (http://127.0.0.1:xxxx)
-    Tab 2: SystemEver ERP (https://pms.systemevererp.com/ or mfg)
+    Manages two Edge windows side-by-side on wide displays (>= 1360 DIP):
+      - Left window (~500px): Compact Settlement UI panel
+      - Right window (remaining width): Real SystemEver ERP browser
+    Falls back to a single maximized 2-tab window on small screens (< 1360 DIP).
+    All Playwright calls run on one dedicated worker thread.
     """
 
     def __init__(self) -> None:
         self._tasks: queue.Queue[tuple[Callable[[], Any], queue.Queue[tuple[bool, Any]]]] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._playwright = None
+
+        # ERP browser/context (right window, or shared window in small-screen fallback)
         self._browser = None
         self._context = None
-        self._ui_page = None
         self._erp_page = None
+
+        # Dedicated UI browser/context (left window in side-by-side mode)
+        self._ui_browser = None
+        self._ui_context = None
+        self._ui_page = None
+
+        self._side_by_side = False
         self._running = False
         self._launched_once = False
         self._lock = threading.Lock()
         self._cached_status: dict[str, Any] = {"open": False, "url": "", "page_count": 0}
-
-    def _refresh_cached_status_unlocked(self) -> None:
-        if not self._is_alive_unlocked():
-            self._cached_status = {"open": False, "url": "", "page_count": 0}
-            return
-        erp_page = self._find_erp_page_unlocked()
-        self._cached_status = {
-            "open": erp_page is not None,
-            "url": erp_page.url if erp_page else "",
-            "page_count": len(self._context.pages),
-        }
 
     def _ensure_thread(self) -> None:
         with self._lock:
@@ -87,9 +85,29 @@ class ErpBrowserManager:
         except Exception:
             self._browser = None
             self._context = None
-            self._ui_page = None
             self._erp_page = None
             return False
+
+    def _is_ui_alive_unlocked(self) -> bool:
+        if self._ui_page is None:
+            return False
+        try:
+            if self._ui_browser is not None and not self._ui_browser.is_connected():
+                return False
+            return not self._ui_page.is_closed()
+        except Exception:
+            return False
+
+    def _refresh_cached_status_unlocked(self) -> None:
+        if not self._is_alive_unlocked():
+            self._cached_status = {"open": False, "url": "", "page_count": 0}
+            return
+        erp_page = self._find_erp_page_unlocked()
+        self._cached_status = {
+            "open": erp_page is not None,
+            "url": erp_page.url if erp_page else "",
+            "page_count": len(self._context.pages),
+        }
 
     def _ensure_browser_unlocked(self) -> None:
         from playwright.sync_api import sync_playwright
@@ -101,59 +119,122 @@ class ErpBrowserManager:
             self._browser = self._playwright.chromium.launch(
                 channel="msedge",
                 headless=False,
-                args=[
-                    "--start-maximized",
-                    "--disable-blink-features=AutomationControlled",
-                ],
+                args=["--disable-blink-features=AutomationControlled"],
             )
             self._context = self._browser.new_context(no_viewport=True)
             self._launched_once = True
-            self._ui_page = None
             self._erp_page = None
 
     def _find_erp_page_unlocked(self):
         if self._erp_page is not None and not self._erp_page.is_closed():
             return self._erp_page
+        if self._context is None:
+            return None
         for page in self._context.pages:
             if not page.is_closed() and not _is_ui_url(page.url):
                 self._erp_page = page
                 return page
         return None
 
+    def _set_window_bounds_unlocked(self, context, page, left: int, top: int, width: int, height: int, state: str = "normal") -> None:
+        try:
+            cdp = context.new_cdp_session(page)
+            win = cdp.send("Browser.getWindowForTarget")
+            bounds: dict[str, Any] = {"windowState": state}
+            if state == "normal":
+                bounds.update({"left": int(left), "top": int(top), "width": int(width), "height": int(height)})
+            cdp.send("Browser.setWindowBounds", {"windowId": win["windowId"], "bounds": bounds})
+        except Exception:
+            pass
+
+    def _arrange_windows_unlocked(self) -> dict[str, Any]:
+        if not self._is_alive_unlocked():
+            return {"ok": False, "mode": "none"}
+        erp_page = self._find_erp_page_unlocked()
+        if not self._side_by_side or not self._is_ui_alive_unlocked() or erp_page is None:
+            ref_page = self._ui_page if self._is_ui_alive_unlocked() else erp_page
+            if ref_page is not None:
+                self._set_window_bounds_unlocked(self._context, ref_page, 0, 0, 0, 0, state="maximized")
+            return {"ok": True, "mode": "tabs"}
+
+        avail = self._ui_page.evaluate(
+            "() => ({ l: screen.availLeft || 0, t: screen.availTop || 0, w: screen.availWidth, h: screen.availHeight })"
+        )
+        avail_l = int(avail["l"])
+        avail_t = int(avail["t"])
+        avail_w = int(avail["w"])
+        avail_h = int(avail["h"])
+
+        # Edge minimum normal width is ~500px; keep left sleek and give right ~74% for SystemEver grid
+        left_w = max(500, min(520, int(avail_w * 0.27)))
+        right_w = max(860, avail_w - left_w)
+
+        self._set_window_bounds_unlocked(self._ui_context, self._ui_page, avail_l, avail_t, left_w, avail_h, state="normal")
+        self._set_window_bounds_unlocked(self._context, erp_page, avail_l + left_w, avail_t, right_w, avail_h, state="normal")
+        try:
+            erp_page.bring_to_front()
+            self._ui_page.bring_to_front()
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "mode": "side_by_side",
+            "left_width": left_w,
+            "right_width": right_w,
+            "height": avail_h,
+        }
+
     def start_workspace(self, ui_url: str, site: str = "pms") -> dict[str, Any]:
-        """Launch one Edge window containing both the Web UI tab and the SystemEver ERP tab."""
+        """Launch Side-by-Side Left UI Panel + Right SystemEver ERP Window (or 2 tabs on small screens)."""
         erp_url = ERP_URLS.get(site, ERP_URLS["pms"])
 
         def _work() -> dict[str, Any]:
             self._ensure_browser_unlocked()
-            if self._ui_page is None or self._ui_page.is_closed():
-                self._ui_page = self._context.new_page()
-                self._ui_page.goto(ui_url, wait_until="domcontentloaded")
 
+            # Open ERP page first and measure available monitor work area
             erp_page = self._find_erp_page_unlocked()
             if erp_page is None:
-                self._erp_page = self._context.new_page()
-                self._erp_page.goto(erp_url, wait_until="domcontentloaded")
-            else:
+                erp_page = self._context.new_page()
                 self._erp_page = erp_page
+            erp_page.goto(erp_url, wait_until="domcontentloaded")
 
-            try:
-                self._ui_page.bring_to_front()
-                cdp = self._context.new_cdp_session(self._ui_page)
-                win = cdp.send("Browser.getWindowForTarget")
-                cdp.send("Browser.setWindowBounds", {"windowId": win["windowId"], "bounds": {"windowState": "maximized"}})
-            except Exception:
-                pass
+            avail = erp_page.evaluate(
+                "() => ({ l: screen.availLeft || 0, t: screen.availTop || 0, w: screen.availWidth, h: screen.availHeight })"
+            )
+            avail_w = int(avail.get("w") or 1920)
+
+            if avail_w >= 1360:
+                self._side_by_side = True
+                if not self._is_ui_alive_unlocked():
+                    self._ui_browser = self._playwright.chromium.launch(
+                        channel="msedge",
+                        headless=False,
+                        args=["--disable-blink-features=AutomationControlled"],
+                    )
+                    self._ui_context = self._ui_browser.new_context(no_viewport=True)
+                    self._ui_page = self._ui_context.new_page()
+                    self._ui_page.goto(ui_url, wait_until="domcontentloaded")
+                layout = self._arrange_windows_unlocked()
+            else:
+                self._side_by_side = False
+                if not self._is_ui_alive_unlocked():
+                    self._ui_context = self._context
+                    self._ui_page = self._context.new_page()
+                    self._ui_page.goto(ui_url, wait_until="domcontentloaded")
+                layout = self._arrange_windows_unlocked()
+
             self._refresh_cached_status_unlocked()
-
             return {
                 "launched": True,
                 "ui_url": self._ui_page.url,
                 "erp_url": self._erp_page.url,
-                "page_count": len(self._context.pages),
+                "layout": layout,
             }
 
         return self.execute(_work)
+
+    def arrange_side_by_side(self) -> dict[str, Any]:
+        return self.execute(self._arrange_windows_unlocked)
 
     def launch_or_focus_erp(self, site: str = "pms", navigate_if_different: bool = False) -> dict[str, Any]:
         erp_url = ERP_URLS.get(site, ERP_URLS["pms"])
@@ -164,6 +245,8 @@ class ErpBrowserManager:
             if erp_page is None:
                 self._erp_page = self._context.new_page()
                 self._erp_page.goto(erp_url, wait_until="domcontentloaded")
+                if self._side_by_side:
+                    self._arrange_windows_unlocked()
             else:
                 self._erp_page = erp_page
                 if navigate_if_different and not self._erp_page.url.startswith(erp_url):
@@ -203,6 +286,8 @@ class ErpBrowserManager:
                 erp_page = self._context.new_page()
                 self._erp_page = erp_page
                 erp_page.goto(erp_url, wait_until="domcontentloaded", timeout=30000)
+                if self._side_by_side:
+                    self._arrange_windows_unlocked()
             else:
                 self._erp_page = erp_page
                 if not (erp_page.url or "").lower().startswith(erp_url.lower()):
@@ -213,10 +298,9 @@ class ErpBrowserManager:
             except Exception:
                 pass
 
-            # 1) Already on 전표입력?
             pre_diag = inspect_context(self._context)
             if pre_diag.get("main_voucher_found"):
-                if focus_ui_after and self._ui_page and not self._ui_page.is_closed():
+                if focus_ui_after and self._is_ui_alive_unlocked():
                     try:
                         self._ui_page.bring_to_front()
                     except Exception:
@@ -230,7 +314,6 @@ class ErpBrowserManager:
                     "message": "전표입력 화면이 이미 연결되어 있습니다.",
                 }
 
-            # 2) Wait briefly for either login form or already-logged-in shell
             deadline = time.time() + 10.0
             on_login_page = False
             while time.time() < deadline:
@@ -250,7 +333,6 @@ class ErpBrowserManager:
                 erp_page.locator("#inputLoginPwd").fill(password)
                 erp_page.locator("button:has-text('로그인'), a:has-text('로그인'), input[value='로그인']").first.click()
 
-                # Wait for dashboard (or detect login failure message)
                 login_deadline = time.time() + 18.0
                 logged_in = False
                 while time.time() < login_deadline:
@@ -260,7 +342,6 @@ class ErpBrowserManager:
                         if not still_login:
                             logged_in = True
                             break
-                        # Check for inline warning message on login page
                         err_text = erp_page.evaluate("""() => {
                             const els = [...document.querySelectorAll('.text-danger, .error, .err, span, p, div')];
                             for (const el of els) {
@@ -289,12 +370,10 @@ class ErpBrowserManager:
                         "ok": False,
                         "logged_in": False,
                         "voucher_ready": False,
-                        "message": "로그인 완료를 확인하지 못했습니다. ERP 탭에서 화면을 확인해 주세요.",
+                        "message": "로그인 완료를 확인하지 못했습니다. 오른쪽 ERP 화면을 확인해 주세요.",
                     }
                 time.sleep(1.5)
 
-            # 3) Navigate to 전표입력
-            # Strategy A: Top favorite bar "전표입력" (fastest)
             def _click_visible_voucher_text() -> bool:
                 for f in erp_page.frames:
                     try:
@@ -311,7 +390,6 @@ class ErpBrowserManager:
 
             navigated = _click_visible_voucher_text()
             if not navigated:
-                # Strategy B: Universal path 회계 -> [ESS] 회계 -> 전표입력 (works for all users without favorites)
                 try:
                     acct = erp_page.get_by_text("회계", exact=True).first
                     if acct.is_visible(timeout=4000):
@@ -321,7 +399,6 @@ class ErpBrowserManager:
                     if ess_loc.is_visible(timeout=4000):
                         ess_loc.click()
                         time.sleep(1.8)
-                    # Wait up to 6s for 전표입력 icon/text inside ProcessMenu iframe
                     nav_deadline = time.time() + 6.0
                     while time.time() < nav_deadline:
                         if _click_visible_voucher_text():
@@ -331,14 +408,13 @@ class ErpBrowserManager:
                 except Exception:
                     pass
 
-            # 4) Wait up to 12s for SS_Row_c (main_voucher) to finish loading
             voucher_deadline = time.time() + 12.0
             final_diag = inspect_context(self._context)
             while not final_diag.get("main_voucher_found") and time.time() < voucher_deadline:
                 time.sleep(0.6)
                 final_diag = inspect_context(self._context)
 
-            if focus_ui_after and final_diag.get("main_voucher_found") and self._ui_page and not self._ui_page.is_closed():
+            if focus_ui_after and final_diag.get("main_voucher_found") and self._is_ui_alive_unlocked():
                 try:
                     self._ui_page.bring_to_front()
                 except Exception:
@@ -351,18 +427,17 @@ class ErpBrowserManager:
                 "logged_in": True,
                 "voucher_ready": ready,
                 "identity": final_diag.get("identity", {}),
-                "message": "자동 로그인 및 전표입력 화면 연결 완료!" if ready else "로그인은 완료되었으나 전표입력 화면 열기에 실패했습니다. ERP 탭에서 전표입력 메뉴를 클릭해 주세요.",
+                "message": "자동 로그인 및 전표입력 화면 연결 완료!" if ready else "로그인 완료. 오른쪽 ERP에서 전표입력 메뉴를 클릭해 주세요.",
             }
 
         return self.execute(_work)
 
     def get_context_unlocked(self):
         if not self._is_alive_unlocked():
-            raise RuntimeError("ERP Edge 브라우저가 닫혀 있습니다. 상단의 'ERP 탭 열기'를 클릭하세요.")
+            raise RuntimeError("오른쪽 ERP 브라우저가 닫혀 있습니다. 상단의 'ERP 열기'를 클릭하세요.")
         return self._context
 
     def render_pdf_bytes(self, html: str) -> bytes:
-        """Render A4 PDF using an isolated headless Edge instance on the Playwright worker thread."""
         def _work() -> bytes:
             from playwright.sync_api import sync_playwright
 
@@ -390,12 +465,12 @@ class ErpBrowserManager:
             return False
 
         def _check() -> bool:
-            if not self._is_alive_unlocked():
-                return True
-            try:
-                return len(self._context.pages) == 0
-            except Exception:
-                return True
+            ui_open = self._is_ui_alive_unlocked()
+            erp_open = self._is_alive_unlocked() and (self._find_erp_page_unlocked() is not None)
+            if self._side_by_side:
+                # Exit cleanly once user closes the left UI control window
+                return not ui_open
+            return (not ui_open) and (not erp_open)
 
         try:
             return self.execute(_check)
@@ -407,20 +482,24 @@ class ErpBrowserManager:
             return
 
         def _work() -> None:
-            if self._context is not None:
-                try:
-                    self._context.close()
-                except Exception:
-                    pass
-                self._context = None
-                self._ui_page = None
-                self._erp_page = None
-            if self._browser is not None:
-                try:
-                    self._browser.close()
-                except Exception:
-                    pass
-                self._browser = None
+            for ctx in (self._ui_context, self._context):
+                if ctx is not None:
+                    try:
+                        ctx.close()
+                    except Exception:
+                        pass
+            self._ui_context = None
+            self._context = None
+            self._ui_page = None
+            self._erp_page = None
+            for br in (self._ui_browser, self._browser):
+                if br is not None:
+                    try:
+                        br.close()
+                    except Exception:
+                        pass
+            self._ui_browser = None
+            self._browser = None
             if self._playwright is not None:
                 try:
                     self._playwright.stop()

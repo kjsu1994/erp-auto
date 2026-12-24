@@ -13,8 +13,11 @@ def get_app_data_dir() -> Path:
     return target
 
 
+from core.paths import get_runtime_root
+
+
 def get_app_root_dir() -> Path:
-    return Path(__file__).resolve().parent.parent
+    return get_runtime_root()
 
 
 def get_default_output_dir() -> Path:

@@ -9,47 +9,32 @@ const state = {
   recentProjects: [],
   calcTimer: null,
   busy: false,
-  erpReady: false,
-  pdfGenerated: false,
-  erpFillState: "pending", // pending | ok | error
   fixFieldId: "",
 };
 
-function updateStepper() {
-  const s1 = $("stepPill1"), st1 = $("stepState1");
-  const s2 = $("stepPill2"), st2 = $("stepState2");
-  const s3 = $("stepPill3"), st3 = $("stepState3");
+const $ = (id) => document.getElementById(id);
 
-  s1.className = `step-pill ${state.erpReady ? "done" : "active"}`;
-  st1.textContent = state.erpReady ? "연결됨" : "로그인·전표입력 대기";
+function todayIso() {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
 
-  const hasReq = Boolean(
-    $("employeeName").value.trim() &&
-    $("departmentName").value.trim() &&
-    $("projectCode").value.trim() &&
-    (state.lastCalc?.total_amount || 0) > 0
-  );
-  if (hasReq && state.pdfGenerated) {
-    s2.className = "step-pill done";
-    st2.textContent = "입력·PDF 완료";
-  } else if (hasReq) {
-    s2.className = "step-pill done";
-    st2.textContent = "입력 준비됨";
-  } else {
-    s2.className = `step-pill ${state.erpReady ? "active" : ""}`;
-    st2.textContent = "내용 입력";
-  }
+function fmtWon(n) {
+  return `${Number(n || 0).toLocaleString("ko-KR")}원`;
+}
 
-  if (state.erpFillState === "ok") {
-    s3.className = "step-pill done";
-    st3.textContent = "입력 완료 · 확인 후 저장";
-  } else if (state.erpFillState === "error") {
-    s3.className = "step-pill error";
-    st3.textContent = "코드 확인 필요";
-  } else {
-    s3.className = `step-pill ${state.erpReady && hasReq ? "active" : ""}`;
-    st3.textContent = state.erpReady && hasReq ? "실행 준비됨" : "대기";
-  }
+function setSegmented(containerId, value) {
+  $(containerId).querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.value === value);
+  });
+}
+
+function applyKindUI() {
+  const isTrip = state.kind === "business_trip";
+  $("tripOnlySection").classList.toggle("hidden", !isTrip);
+  $("fieldWorkMultiDayBox").classList.toggle("hidden", isTrip);
+  $("lblDestination").childNodes[0].textContent = isTrip ? "출장지 *" : "외근지 *";
+  $("lblResult").childNodes[0].textContent = isTrip ? "출장 결과 *" : "외근 결과 *";
 }
 
 function clearFieldErrors() {
@@ -80,11 +65,11 @@ function showErpAlert(title, body, invalidFields = [], candidates = []) {
   const fixBtn = $("btnFixField");
   if (state.fixFieldId) {
     const labelMap = {
-      projectCode: "프로젝트 코드 바로 수정",
-      departmentName: "귀속부서 바로 수정",
-      employeeName: "이름 바로 수정",
+      projectCode: "프로젝트 코드 수정",
+      departmentName: "귀속부서 수정",
+      employeeName: "이름 수정",
     };
-    fixBtn.textContent = labelMap[state.fixFieldId] || "해당 항목 수정하기";
+    fixBtn.textContent = labelMap[state.fixFieldId] || "해당 항목 수정";
     fixBtn.classList.remove("hidden");
   } else {
     fixBtn.classList.add("hidden");
@@ -98,11 +83,9 @@ function showErpAlert(title, body, invalidFields = [], candidates = []) {
       btn.type = "button";
       btn.className = "chip";
       btn.textContent = cand;
-      btn.title = "클릭하면 프로젝트 코드에 자동 반영됩니다";
       btn.onclick = () => {
         $("projectCode").value = extractProjectCodeFromCandidate(cand);
-        clearFieldErrors();
-        box.classList.add("hidden");
+        hideErpAlert();
         scheduleCalculate();
         $("projectCode").focus();
       };
@@ -113,37 +96,12 @@ function showErpAlert(title, body, invalidFields = [], candidates = []) {
     chipsWrap.classList.add("hidden");
   }
   box.classList.remove("hidden");
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function hideErpAlert() {
   $("erpAlertBox").classList.add("hidden");
   clearFieldErrors();
-}
-
-const $ = (id) => document.getElementById(id);
-
-function todayIso() {
-  const now = new Date();
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-}
-
-function fmtWon(n) {
-  return `${Number(n || 0).toLocaleString("ko-KR")}원`;
-}
-
-function setSegmented(containerId, value) {
-  const box = $(containerId);
-  box.querySelectorAll(".seg-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.value === value);
-  });
-}
-
-function applyKindUI() {
-  const isTrip = state.kind === "business_trip";
-  $("tripOnlySection").classList.toggle("hidden", !isTrip);
-  $("fieldWorkMultiDayAccordion").classList.toggle("hidden", isTrip);
-  $("lblDestination").childNodes[0].textContent = isTrip ? "출장지 *" : "외근지 *";
-  $("lblResult").childNodes[0].textContent = isTrip ? "출장 결과 *" : "외근 결과 *";
 }
 
 function collectDraft() {
@@ -155,6 +113,7 @@ function collectDraft() {
     .filter((t) => t.mode || t.amount > 0);
 
   const laterTimes = [...document.querySelectorAll(".later-time")].map((el) => el.value || null);
+  const descOverride = $("descriptionOverride").value.trim();
 
   return {
     kind: state.kind,
@@ -183,6 +142,7 @@ function collectDraft() {
     other_detail: $("otherDetail").value.trim(),
     transits,
     include_zero_pairs: $("includeZeroPairs").checked,
+    description_override: descOverride || null,
   };
 }
 
@@ -215,15 +175,12 @@ function applyDraftToForm(draft) {
   $("otherAmount").value = draft.other_amount || 0;
   $("otherDetail").value = draft.other_detail || "";
 
-  const rows = [...document.querySelectorAll(".transit-row")];
-  rows.forEach((row, i) => {
+  [...document.querySelectorAll(".transit-row")].forEach((row, i) => {
     const t = (draft.transits || [])[i];
     row.querySelector(".transit-mode").value = t?.mode || "";
     row.querySelector(".transit-amount").value = t?.amount || "";
   });
-
-  const laterInputs = [...document.querySelectorAll(".later-time")];
-  laterInputs.forEach((inp, i) => {
+  [...document.querySelectorAll(".later-time")].forEach((inp, i) => {
     inp.value = ((draft.later_departure_times || [])[i] || "").slice(0, 5);
   });
 }
@@ -231,11 +188,11 @@ function applyDraftToForm(draft) {
 function renderRecentProjects() {
   const wrap = $("recentProjects");
   wrap.innerHTML = "";
-  (state.recentProjects || []).slice(0, 6).forEach((proj) => {
+  (state.recentProjects || []).slice(0, 5).forEach((proj) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "chip";
-    btn.textContent = proj.name ? `${proj.code} · ${proj.name.slice(0, 14)}` : proj.code;
+    btn.textContent = proj.name ? `${proj.code} · ${proj.name.slice(0, 12)}` : proj.code;
     btn.title = `${proj.code} ${proj.name || ""}`;
     btn.onclick = () => {
       $("projectCode").value = proj.code;
@@ -249,25 +206,34 @@ function renderRecentProjects() {
 function renderCalculation(calc) {
   state.lastCalc = calc;
   $("sumTotal").textContent = fmtWon(calc.total_amount);
-  $("sumPersonalCard").textContent = fmtWon(calc.personal_card_credit);
-  $("sumOtherCredit").textContent = fmtWon(calc.other_credit);
+  $("sumPersonalCard").textContent = Number(calc.personal_card_credit || 0).toLocaleString("ko-KR");
+  $("sumOtherCredit").textContent = Number(calc.other_credit || 0).toLocaleString("ko-KR");
   $("previewAccDate").textContent = calc.accounting_date;
+
+  const extraSum = (calc.toll_cost || 0) + (calc.transit_cost || 0) + (calc.other_cost || 0);
+  const extraBadge = $("extraCostBadge");
+  if (extraSum > 0) {
+    extraBadge.textContent = fmtWon(extraSum);
+    extraBadge.classList.remove("hidden");
+  } else {
+    extraBadge.classList.add("hidden");
+  }
 
   const items = [
     ["유류대", calc.fuel_cost, calc.fuel_detail],
-    ["교통비", calc.transit_cost, calc.transit_detail],
+    ["감가상각", calc.depreciation_cost, calc.depreciation_detail],
     ["식대", calc.meal_cost, calc.meal_detail],
-    ["통행료", calc.toll_cost, calc.toll_detail],
     ["숙박비", calc.accommodation_cost, calc.accommodation_detail],
     ["활동비", calc.activity_cost, calc.activity_detail],
-    ["감가상각", calc.depreciation_cost, calc.depreciation_detail],
+    ["교통비", calc.transit_cost, calc.transit_detail],
+    ["통행료", calc.toll_cost, calc.toll_detail],
     ["기타", calc.other_cost, calc.other_detail],
   ].filter(([, amt]) => amt > 0);
 
   const grid = $("breakdownGrid");
   grid.innerHTML = "";
   if (!items.length) {
-    grid.innerHTML = `<span class="muted">주행거리·시간·금액을 입력하면 항목별 정산 금액이 실시간 계산됩니다.</span>`;
+    grid.innerHTML = `<span class="muted">주행거리·시간을 입력하면 자동 계산됩니다.</span>`;
   } else {
     items.forEach(([label, amt, detail]) => {
       const div = document.createElement("div");
@@ -284,46 +250,6 @@ function renderCalculation(calc) {
   } else {
     warn.classList.add("hidden");
   }
-
-  const tbody = $("voucherTbody");
-  tbody.innerHTML = "";
-  const editableCols = ["account", "cost_type", "sub_account", "description", "evidence", "department", "cost_center", "vendor"];
-  (calc.voucher_lines || []).forEach((line, idx) => {
-    const tr = document.createElement("tr");
-    tr.dataset.index = String(idx);
-    const cols = [
-      ["line_no", line.line_no, false, false],
-      ["account", line.account, true, false],
-      ["cost_type", line.cost_type, true, false],
-      ["sub_account", line.sub_account, true, false],
-      ["debit", line.debit ? line.debit.toLocaleString("ko-KR") : "0", false, true],
-      ["credit", line.credit ? line.credit.toLocaleString("ko-KR") : "0", false, true],
-      ["description", line.description, true, false],
-      ["evidence", line.evidence, true, false],
-      ["department", line.department, true, false],
-      ["cost_center", line.cost_center, true, false],
-      ["vendor", line.vendor, true, false],
-    ];
-    cols.forEach(([key, text, editable, isNum]) => {
-      const td = document.createElement("td");
-      td.dataset.key = key;
-      td.textContent = text;
-      if (isNum) td.className = "num";
-      if (editable) {
-        td.contentEditable = "true";
-        td.title = "클릭하여 직접 수정 가능";
-        td.addEventListener("input", () => {
-          state.lastCalc.voucher_lines[idx][key] = td.textContent.trim();
-        });
-      }
-      tr.appendChild(td);
-    });
-    tbody.appendChild(tr);
-  });
-
-  $("mgmtVendorPreview").textContent = $("employeeName").value.trim() || "(미입력)";
-  $("mgmtProjectPreview").textContent = $("projectCode").value.trim() || "(미입력)";
-  updateStepper();
 }
 
 async function runCalculate() {
@@ -340,8 +266,7 @@ async function runCalculate() {
       $("calcWarnings").classList.remove("hidden");
       return;
     }
-    const calc = await res.json();
-    renderCalculation(calc);
+    renderCalculation(await res.json());
   } catch (err) {
     console.error(err);
   }
@@ -349,7 +274,7 @@ async function runCalculate() {
 
 function scheduleCalculate() {
   clearTimeout(state.calcTimer);
-  state.calcTimer = setTimeout(runCalculate, 120);
+  state.calcTimer = setTimeout(runCalculate, 100);
 }
 
 function renderEvidenceFiles() {
@@ -364,21 +289,30 @@ function renderEvidenceFiles() {
     };
     list.appendChild(li);
   });
+  const badge = $("evidenceCountBadge");
+  if (state.evidenceFiles.length) {
+    badge.textContent = `${state.evidenceFiles.length}개`;
+    badge.classList.remove("hidden");
+  } else {
+    badge.classList.add("hidden");
+  }
 }
 
 function addEvidenceFiles(fileList) {
-  for (const f of fileList) {
-    state.evidenceFiles.push(f);
-  }
+  for (const f of fileList) state.evidenceFiles.push(f);
   renderEvidenceFiles();
+}
+
+function setFooterNote(cls, text) {
+  const el = $("pdfStatus");
+  el.className = `footer-note ${cls || ""}`.trim();
+  el.textContent = text;
+  el.title = text;
 }
 
 async function exportPdf(mode) {
   const draft = collectDraft();
-  const statusEl = $("pdfStatus");
-  statusEl.className = "status-note";
-  statusEl.textContent = mode === "bundle" ? "통합 증빙 PDF를 생성하는 중..." : "정산서 PDF를 생성하는 중...";
-  statusEl.classList.remove("hidden");
+  setFooterNote("", mode === "bundle" ? "통합 증빙 PDF 생성 중..." : "정산서 PDF 생성 중...");
 
   const form = new FormData();
   form.append("draft_json", JSON.stringify(draft));
@@ -393,15 +327,12 @@ async function exportPdf(mode) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "PDF 생성 실패");
     state.lastOutputPath = data.primary_path;
-    state.pdfGenerated = true;
     $("btnOpenOutputFolder").classList.remove("hidden");
     $("btnCopyOutputPath").classList.remove("hidden");
-    statusEl.textContent = `저장 완료: ${data.primary_path}`;
-    updateStepper();
+    setFooterNote("ok", `PDF 저장 완료: ${data.primary_path}`);
     await loadPreferences();
   } catch (err) {
-    statusEl.className = "status-note error";
-    statusEl.textContent = `PDF 생성 실패: ${err.message}`;
+    setFooterNote("error", `PDF 생성 실패: ${err.message}`);
   }
 }
 
@@ -423,12 +354,12 @@ async function previewSettlementHtml() {
 
 function setErpBadge(cls, text) {
   const b = $("erpBadge");
-  b.className = `badge ${cls}`;
-  b.textContent = text;
+  b.className = `badge clickable ${cls}`;
+  b.textContent = `● ${text}`;
 }
 
 async function launchErp(navigate = false) {
-  setErpBadge("pending", "ERP 탭 여는 중...");
+  setErpBadge("pending", "ERP 창 여는 중...");
   try {
     const res = await fetch("/api/erp/launch", {
       method: "POST",
@@ -437,9 +368,9 @@ async function launchErp(navigate = false) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "실행 실패");
-    setErpBadge("ok", "ERP 탭 열림 · 로그인하세요");
+    await inspectErp(false, true);
   } catch (err) {
-    setErpBadge("error", "ERP 탭 열기 실패");
+    setErpBadge("error", "ERP 열기 실패");
     showErpLog(err.message);
   }
 }
@@ -450,7 +381,7 @@ async function inspectErp(saveDump = false, silent = false) {
     const res = await fetch(`/api/erp/inspect?save_dump=${saveDump ? "true" : "false"}`);
     const data = await res.json();
     if (!data.ok) {
-      setErpBadge("pending", "ERP 탭 대기 중");
+      setErpBadge("pending", "ERP 창 대기 중");
       if (!silent) showErpLog(data.error || "ERP 화면을 확인하지 못했습니다.");
       return;
     }
@@ -464,23 +395,12 @@ async function inspectErp(saveDump = false, silent = false) {
       scheduleCalculate();
     }
     if (data.main_voucher_found) {
-      state.erpReady = true;
       setErpBadge("ok", data.management_grid_found ? "전표입력 + 관리항목 연결됨" : "전표입력 연결됨");
     } else {
-      state.erpReady = false;
-      setErpBadge("pending", "ERP 열림 · 전표입력 탭을 여세요");
+      setErpBadge("pending", "ERP 열림 · 전표입력 열기 필요");
     }
-    updateStepper();
     if (saveDump) {
-      showErpLog(`진단 리포트 저장됨: ${data.dump_path}\n\n` + JSON.stringify({
-        site: data.site,
-        identity: data.identity,
-        main_voucher_found: data.main_voucher_found,
-        management_grid_found: data.management_grid_found,
-        main_headers: data.main_voucher?.headers || [],
-        main_map: data.main_voucher?.headerMap || {},
-        mgmt_headers: data.management_grid?.headers || [],
-      }, null, 2));
+      showErpLog(`진단 리포트 저장: ${data.dump_path}`);
     }
   } catch (err) {
     if (!silent) {
@@ -506,12 +426,13 @@ function renderSteps(steps) {
     box.appendChild(div);
   });
   box.classList.remove("hidden");
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 async function fillErp() {
   hideErpAlert();
   if (!state.lastCalc || !state.lastCalc.voucher_lines.length) {
-    showErpAlert("입력할 전표 금액이 없습니다", "주행거리·유류단가 또는 금액 항목을 먼저 입력하세요.");
+    showErpAlert("입력할 금액이 없습니다", "주행거리·유류단가 또는 금액 항목을 먼저 입력하세요.");
     return;
   }
   const missingIds = [];
@@ -520,15 +441,14 @@ async function fillErp() {
   if (!$("departmentName").value.trim()) { missingIds.push("departmentName"); missingLabels.push("귀속부서"); }
   if (!$("projectCode").value.trim()) { missingIds.push("projectCode"); missingLabels.push("프로젝트 코드"); }
   if (missingIds.length) {
-    showErpAlert("필수 항목을 먼저 입력하세요", `누락 항목: ${missingLabels.join(", ")}`, missingIds);
+    showErpAlert("필수 항목을 입력하세요", `누락: ${missingLabels.join(", ")}`, missingIds);
     return;
   }
+
   const btn = $("btnFillErp");
   state.busy = true;
-  state.erpFillState = "pending";
-  updateStepper();
   btn.disabled = true;
-  btn.textContent = "ERP 전표 입력 및 코드 검증 중...";
+  btn.textContent = "오른쪽 ERP에 입력 및 검증 중...";
   try {
     const payload = {
       accounting_date: state.lastCalc.accounting_date,
@@ -547,31 +467,26 @@ async function fillErp() {
     if (!res.ok) throw new Error(data.detail || "ERP 입력 실패");
     renderSteps(data.steps);
     if (data.success) {
-      state.erpFillState = "ok";
       hideErpAlert();
-      showErpLog(data.note);
+      $("erpLog").classList.add("hidden");
+      setFooterNote("ok", "ERP 입력 완료! 오른쪽 화면 확인 후 [저장]과 [결재상신]을 누르세요.");
     } else {
-      state.erpFillState = "error";
-      const summary = data.error_summary || data.note || "일부 항목을 확인해 주세요.";
+      const summary = data.error_summary || data.note || "일부 항목을 확인하세요.";
       showErpAlert(
-        "ERP 코드 검증에서 확인이 필요합니다",
+        "ERP 코드 검증 확인 필요",
         summary,
         data.invalid_fields || [],
         data.project_candidates || []
       );
-      if (data.warnings?.length) {
-        showErpLog(`경고:\n- ${data.warnings.join("\n- ")}`);
-      }
+      setFooterNote("error", summary);
     }
-    updateStepper();
   } catch (err) {
-    state.erpFillState = "error";
     showErpAlert("ERP 자동 입력 중단", err.message);
-    updateStepper();
+    setFooterNote("error", err.message);
   } finally {
     state.busy = false;
     btn.disabled = false;
-    btn.textContent = "▶ ERP 전표 + 관리항목 자동 입력";
+    btn.textContent = "▶ 오른쪽 ERP 전표 + 관리항목 자동 입력";
   }
 }
 
@@ -585,6 +500,7 @@ function resetDraftFields() {
   $("projectCode").value = "";
   $("projectName").value = "";
   $("result").value = "";
+  $("descriptionOverride").value = "";
   $("distanceKm").value = "0";
   $("tollAmount").value = "0";
   $("tollDetail").value = "";
@@ -595,20 +511,17 @@ function resetDraftFields() {
   document.querySelectorAll(".transit-amount").forEach((el) => (el.value = ""));
   document.querySelectorAll(".later-time").forEach((el) => (el.value = ""));
   state.evidenceFiles = [];
-  state.pdfGenerated = false;
-  state.erpFillState = "pending";
   renderEvidenceFiles();
-  $("pdfStatus").classList.add("hidden");
   $("erpStepList").classList.add("hidden");
   $("erpLog").classList.add("hidden");
   hideErpAlert();
+  setFooterNote("", "저장·결재상신은 오른쪽 ERP 화면에서 확인 후 직접 클릭하세요.");
   scheduleCalculate();
 }
 
 function applyCredentialStatus(cred) {
   const c = cred || { saved: false, user_id: "", auto_login: false };
-  const btn = $("btnAutoLoginSettings");
-  btn.textContent = c.saved && c.auto_login ? "자동 로그인 ON" : (c.saved ? "계정 저장됨" : "자동 로그인 설정");
+  $("btnAutoLoginSettings").textContent = c.saved && c.auto_login ? "자동로그인 ON" : "자동로그인";
   $("credUserId").value = c.user_id || "";
   $("credPassword").value = "";
   $("credAutoLogin").checked = c.saved ? Boolean(c.auto_login) : true;
@@ -616,7 +529,7 @@ function applyCredentialStatus(cred) {
   const info = $("credSavedInfo");
   if (c.saved) {
     info.className = "status-note";
-    info.textContent = `현재 저장된 계정: ${c.user_id} (자동 로그인 ${c.auto_login ? "켜짐" : "꺼짐"})`;
+    info.textContent = `저장된 계정: ${c.user_id} (자동 로그인 ${c.auto_login ? "켜짐" : "꺼짐"})`;
     info.classList.remove("hidden");
   } else {
     info.classList.add("hidden");
@@ -626,23 +539,22 @@ function applyCredentialStatus(cred) {
 async function saveCredentials(loginNow) {
   const msg = $("credMsg");
   msg.className = "status-note";
-  msg.textContent = loginNow ? "계정을 암호화 저장하고 ERP 자동 로그인 및 전표입력 화면을 여는 중..." : "계정을 암호화 저장하는 중...";
+  msg.textContent = loginNow ? "계정 저장 후 ERP 자동 로그인·전표입력 연결 중..." : "계정 암호화 저장 중...";
   msg.classList.remove("hidden");
   $("btnSaveAndLogin").disabled = true;
   $("btnSaveCredOnly").disabled = true;
   state.busy = true;
   try {
-    const payload = {
-      user_id: $("credUserId").value.trim(),
-      password: $("credPassword").value || null,
-      auto_login: $("credAutoLogin").checked,
-      login_now: loginNow,
-      site: state.erpSite,
-    };
     const res = await fetch("/api/credentials", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        user_id: $("credUserId").value.trim(),
+        password: $("credPassword").value || null,
+        auto_login: $("credAutoLogin").checked,
+        login_now: loginNow,
+        site: state.erpSite,
+      }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "저장 실패");
@@ -651,13 +563,13 @@ async function saveCredentials(loginNow) {
       if (data.login_result.ok) {
         msg.textContent = data.login_result.message || "자동 로그인 및 전표입력 연결 완료!";
         await inspectErp(false, true);
-        setTimeout(() => $("credModal").classList.add("hidden"), 900);
+        setTimeout(() => $("credModal").classList.add("hidden"), 800);
       } else {
         msg.className = "status-note error";
-        msg.textContent = data.login_result.message || "자동 로그인을 완료하지 못했습니다.";
+        msg.textContent = data.login_result.message || "자동 로그인 실패";
       }
     } else {
-      msg.textContent = "DPAPI 암호화 저장 완료! 다음 실행부터 자동으로 로그인·전표입력까지 연결됩니다.";
+      msg.textContent = "DPAPI 암호화 저장 완료!";
     }
   } catch (err) {
     msg.className = "status-note error";
@@ -675,7 +587,7 @@ async function deleteSavedCredentials() {
   applyCredentialStatus(data.credentials);
   const msg = $("credMsg");
   msg.className = "status-note";
-  msg.textContent = "저장된 ERP 계정을 완전히 삭제했습니다.";
+  msg.textContent = "저장된 계정을 삭제했습니다.";
   msg.classList.remove("hidden");
 }
 
@@ -699,9 +611,6 @@ async function loadPreferences() {
     state.erpSite = p.erp_site;
     setSegmented("siteToggle", state.erpSite);
   }
-  if (data.browser?.open) {
-    setErpBadge("ok", "ERP 브라우저 열림");
-  }
 }
 
 function bindEvents() {
@@ -722,8 +631,7 @@ function bindEvents() {
     scheduleCalculate();
   });
 
-  document.querySelectorAll(".col-left input, .col-left select, .col-left textarea").forEach((el) => {
-    if (el.id === "excelFileInput") return;
+  document.querySelectorAll(".panel-body input, .panel-body select, .panel-body textarea").forEach((el) => {
     el.addEventListener("input", () => {
       el.classList.remove("field-error");
       scheduleCalculate();
@@ -732,22 +640,6 @@ function bindEvents() {
       el.classList.remove("field-error");
       scheduleCalculate();
     });
-  });
-
-  $("btnResetDraft").addEventListener("click", resetDraftFields);
-  $("btnFixField").addEventListener("click", () => {
-    const target = state.fixFieldId ? $(state.fixFieldId) : $("projectCode");
-    if (target) {
-      target.focus();
-      target.select?.();
-    }
-  });
-  $("btnGoErpCheck").addEventListener("click", () => launchErp(false));
-  $("btnCopyOutputPath").addEventListener("click", async () => {
-    if (!state.lastOutputPath) return;
-    await navigator.clipboard.writeText(state.lastOutputPath);
-    $("btnCopyOutputPath").textContent = "복사됨!";
-    setTimeout(() => ($("btnCopyOutputPath").textContent = "경로 복사"), 1400);
   });
 
   $("startDate").addEventListener("change", () => {
@@ -768,14 +660,14 @@ function bindEvents() {
       if (!res.ok) throw new Error(data.detail || "불러오기 실패");
       applyDraftToForm(data.draft);
       renderCalculation(data.calculation);
+      setFooterNote("ok", `엑셀 불러오기 완료: ${file.name}`);
     } catch (err) {
-      alert(`엑셀 불러오기 오류: ${err.message}`);
+      setFooterNote("error", `엑셀 오류: ${err.message}`);
     } finally {
       e.target.value = "";
     }
   });
 
-  // Evidence dropzone
   const dz = $("evidenceDropzone");
   const fi = $("evidenceFileInput");
   dz.addEventListener("click", () => fi.click());
@@ -791,16 +683,7 @@ function bindEvents() {
     if (e.dataTransfer.files?.length) addEvidenceFiles(e.dataTransfer.files);
   });
 
-  $("btnCopyTsv").addEventListener("click", async () => {
-    if (!state.lastCalc?.voucher_lines?.length) return;
-    const tsv = state.lastCalc.voucher_lines
-      .map((l) => [l.line_no, l.account, l.cost_type, l.sub_account, l.debit, l.credit, l.description, l.evidence, l.department, l.cost_center, l.vendor].join("\t"))
-      .join("\n");
-    await navigator.clipboard.writeText(tsv);
-    $("btnCopyTsv").textContent = "복사 완료!";
-    setTimeout(() => ($("btnCopyTsv").textContent = "TSV 복사 (수동 붙여넣기용)"), 1500);
-  });
-
+  $("btnResetDraft").addEventListener("click", resetDraftFields);
   $("btnPreviewPdf").addEventListener("click", previewSettlementHtml);
   $("btnExportSettlementPdf").addEventListener("click", () => exportPdf("settlement"));
   $("btnExportBundlePdf").addEventListener("click", () => exportPdf("bundle"));
@@ -811,6 +694,28 @@ function bindEvents() {
       body: JSON.stringify({ path: state.lastOutputPath || $("outputDir").value }),
     });
   });
+  $("btnCopyOutputPath").addEventListener("click", async () => {
+    if (!state.lastOutputPath) return;
+    await navigator.clipboard.writeText(state.lastOutputPath);
+    $("btnCopyOutputPath").textContent = "복사됨!";
+    setTimeout(() => ($("btnCopyOutputPath").textContent = "경로복사"), 1400);
+  });
+
+  $("erpBadge").addEventListener("click", () => inspectErp(false, false));
+  $("btnLaunchErp").addEventListener("click", () => launchErp(false));
+  $("btnArrangeWindows").addEventListener("click", async () => {
+    await fetch("/api/erp/arrange", { method: "POST" });
+  });
+  $("btnSaveProbe").addEventListener("click", () => inspectErp(true, false));
+  $("btnFillErp").addEventListener("click", fillErp);
+  $("btnFixField").addEventListener("click", () => {
+    const target = state.fixFieldId ? $(state.fixFieldId) : $("projectCode");
+    if (target) {
+      target.focus();
+      target.select?.();
+    }
+  });
+  $("btnGoErpCheck").addEventListener("click", () => launchErp(false));
 
   $("btnAutoLoginSettings").addEventListener("click", () => {
     $("credMsg").classList.add("hidden");
@@ -823,24 +728,6 @@ function bindEvents() {
   $("btnSaveAndLogin").addEventListener("click", () => saveCredentials(true));
   $("btnSaveCredOnly").addEventListener("click", () => saveCredentials(false));
   $("btnDeleteCred").addEventListener("click", deleteSavedCredentials);
-  $("btnLaunchErp").addEventListener("click", () => launchErp(false));
-  $("btnInspectErp").addEventListener("click", () => inspectErp(false, false));
-  $("btnSaveProbe").addEventListener("click", () => inspectErp(true, false));
-  $("btnFillErp").addEventListener("click", fillErp);
-  $("btnFullscreen").addEventListener("click", async () => {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
-      }
-    } catch (err) {
-      console.error(err);
-    }
-  });
-  document.addEventListener("fullscreenchange", () => {
-    $("btnFullscreen").textContent = document.fullscreenElement ? "전체화면 해제" : "전체화면";
-  });
 }
 
 async function init() {

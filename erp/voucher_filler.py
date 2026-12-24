@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from core.models import FillVoucherRequest, VoucherLine
+from core.paths import get_resource_root
 from core.preferences import get_app_data_dir
 
-BRIDGE_JS = (Path(__file__).resolve().parent / "spread_bridge.js").read_text(encoding="utf-8")
+BRIDGE_JS = (get_resource_root() / "erp" / "spread_bridge.js").read_text(encoding="utf-8")
 
 
 def _normalize(val: str) -> str:

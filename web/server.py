@@ -18,6 +18,7 @@ from core.credentials import (
 )
 from core.excel_importer import import_excel_bytes
 from core.models import FillVoucherRequest, SettlementDraft
+from core.paths import get_resource_root
 from core.pdf_service import (
     build_output_paths,
     html_to_pdf_bytes,
@@ -28,8 +29,7 @@ from core.preferences import load_preferences, resolve_output_dir, save_preferen
 from erp.browser_manager import ErpBrowserManager
 from erp.voucher_filler import fill_voucher_in_context, inspect_context, save_probe_report
 
-WEB_DIR = Path(__file__).resolve().parent
-STATIC_DIR = WEB_DIR / "static"
+STATIC_DIR = get_resource_root() / "web" / "static"
 
 browser_mgr = ErpBrowserManager()
 
@@ -220,7 +220,15 @@ def api_erp_launch(payload: dict[str, Any]) -> dict[str, Any]:
         res = browser_mgr.launch_or_focus_erp(site, navigate_if_different=navigate)
         return {"ok": True, **res}
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Edge ERP 탭을 열지 못했습니다: {exc}")
+        raise HTTPException(status_code=500, detail=f"Edge ERP 창을 열지 못했습니다: {exc}")
+
+
+@app.post("/api/erp/arrange")
+def api_erp_arrange() -> dict[str, Any]:
+    try:
+        return browser_mgr.arrange_side_by_side()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"창 정렬 실패: {exc}")
 
 
 @app.get("/api/erp/inspect")
