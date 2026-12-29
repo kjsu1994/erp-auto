@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import asyncio
+import ctypes
 import logging
+import os
 import secrets
 import subprocess
 from pathlib import Path
@@ -321,14 +323,61 @@ async def api_pdf_generate(
         raise HTTPException(status_code=400, detail=f"PDF 생성 중 오류: {exc}")
 
 
+def _open_path_in_explorer(target: Path) -> None:
+    """
+    Open target folder (or parent folder with file selected) reliably on Windows.
+    Avoids `subprocess.Popen(["explorer.exe", f"/select,{target}"])` quoting bugs
+    where paths containing spaces, commas, or Korean characters fall back to C:\\.
+    """
+    norm = os.path.normpath(str(target))
+    if os.name == "nt":
+        if target.is_file():
+            try:
+                ole32 = ctypes.windll.ole32
+                shell32 = ctypes.windll.shell32
+                ole32.CoInitialize(None)
+                shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+                shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+                shell32.SHOpenFolderAndSelectItems.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_uint,
+                    ctypes.c_void_p,
+                    ctypes.c_ulong,
+                ]
+                shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+                shell32.ILFree.argtypes = [ctypes.c_void_p]
+                pidl = shell32.ILCreateFromPathW(norm)
+                if pidl:
+                    try:
+                        hr = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+                        if hr == 0:
+                            return
+                    finally:
+                        shell32.ILFree(pidl)
+            except Exception as exc:
+                logging.warning("SHOpenFolderAndSelectItems failed for %s: %s", norm, exc)
+            os.startfile(os.path.normpath(str(target.parent)))
+            return
+        os.startfile(norm)
+        return
+    subprocess.Popen(["explorer.exe", norm])
+
+
 @app.post("/api/open-folder")
 def api_open_folder(payload: dict[str, Any]) -> dict[str, Any]:
     raw = str(payload.get("path") or "").strip()
-    target = Path(raw) if (raw and Path(raw).is_absolute() and Path(raw).exists()) else resolve_output_dir(raw or load_preferences()["output_dir"])
-    if target.is_file():
-        subprocess.Popen(["explorer.exe", f"/select,{target}"])
-    elif target.is_dir():
-        subprocess.Popen(["explorer.exe", str(target)])
+    if raw and Path(raw).is_absolute():
+        cand = Path(raw)
+        if cand.exists():
+            target = cand
+        elif cand.parent.is_dir():
+            target = cand.parent
+        else:
+            target = resolve_output_dir(load_preferences()["output_dir"])
+    else:
+        target = resolve_output_dir(raw or load_preferences()["output_dir"])
+    if target.is_file() or target.is_dir():
+        _open_path_in_explorer(target)
     else:
         raise HTTPException(status_code=404, detail=f"폴더를 찾을 수 없습니다: {target}")
     return {"ok": True, "path": str(target)}

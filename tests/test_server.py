@@ -303,3 +303,25 @@ def test_pdf_preview_doc_and_open_url_allowlist(monkeypatch):
 
     r_open_bad = client.post("/api/app/open-url", json={"url": "http://127.0.0.1:8765/api/credentials"})
     assert r_open_bad.status_code == 400
+
+
+def test_open_folder_resolves_file_with_spaces_commas_and_missing_file_parent(tmp_path, monkeypatch):
+    import web.server as srv
+
+    called = []
+    monkeypatch.setattr(srv, "_open_path_in_explorer", lambda p: called.append(p))
+
+    tricky_dir = tmp_path / "저장 폴더 (외근, 출장)"
+    tricky_dir.mkdir(parents=True)
+    tricky_pdf = tricky_dir / "외근정산서_2026-12-29.pdf"
+    tricky_pdf.write_bytes(b"%PDF-1.4")
+
+    r1 = client.post("/api/open-folder", json={"path": str(tricky_pdf)})
+    assert r1.status_code == 200
+    assert called[-1] == tricky_pdf
+
+    # If file was moved/deleted later, still opens its parent directory instead of falling back to C:\
+    tricky_pdf.unlink()
+    r2 = client.post("/api/open-folder", json={"path": str(tricky_pdf)})
+    assert r2.status_code == 200
+    assert called[-1] == tricky_dir
