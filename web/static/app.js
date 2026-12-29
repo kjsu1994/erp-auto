@@ -15,6 +15,7 @@ const state = {
   onboardingShown: false,
   userEditedIdentity: false,
   lastSyncedIdentity: { employeeName: "", departmentName: "" },
+  updateUrl: "",
 };
 
 const DEFAULT_FOOTER_NOTE =
@@ -795,7 +796,7 @@ async function prepareApproval() {
   }
 }
 
-function resetDraftFields() {
+async function resetDraftFields() {
   const today = todayIso();
   $("startDate").value = today;
   $("endDate").value = today;
@@ -822,6 +823,10 @@ function resetDraftFields() {
   $("arrivalTime").classList.remove("field-error");
   updateTimeValidationHint();
   state.evidenceFiles = [];
+  state.lastOutputPath = "";
+  state.lastPdfSignature = "";
+  $("btnOpenOutputFolder").classList.add("hidden");
+  $("btnCopyOutputPath").classList.add("hidden");
   renderEvidenceFiles();
   setStep2Highlight(false);
   $("erpStepList").classList.add("hidden");
@@ -829,6 +834,43 @@ function resetDraftFields() {
   hideErpAlert();
   setFooterNote("", DEFAULT_FOOTER_NOTE);
   scheduleCalculate();
+
+  if (state.busy) return;
+  const resetBtn = $("btnResetDraft");
+  if (resetBtn) resetBtn.disabled = true;
+  try {
+    const res = await fetch("/api/erp/new-voucher", { method: "POST" });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.action === "clicked_new") {
+        setFooterNote("ok", data.message);
+      } else if (data.action === "approval_open" || data.ok === false) {
+        setFooterNote("error", data.message);
+      }
+    }
+  } catch (err) {
+    console.error(err);
+  } finally {
+    if (resetBtn) resetBtn.disabled = false;
+  }
+}
+
+async function checkForUpdates() {
+  try {
+    const res = await fetch("/api/app/update-check");
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.current_version && $("appVersionTag")) {
+      $("appVersionTag").textContent = `v${data.current_version}`;
+    }
+    if (data.update_available && data.latest_version) {
+      state.updateUrl = data.release_url || data.download_url || "";
+      $("updateBannerText").textContent = `새 버전 v${data.latest_version} 출시 (현재 v${data.current_version})`;
+      $("updateBanner").classList.remove("hidden");
+    }
+  } catch {
+    // ignore offline/firewall errors silently
+  }
 }
 
 function updateCredPrimaryButton() {
@@ -925,6 +967,9 @@ async function deleteSavedCredentials() {
 async function loadPreferences() {
   const res = await fetch("/api/preferences");
   const data = await res.json();
+  if (data.app_version && $("appVersionTag")) {
+    $("appVersionTag").textContent = `v${data.app_version}`;
+  }
   const p = data.preferences || {};
   applyCredentialStatus(data.credentials);
   state.recentProjects = p.recent_projects || [];
@@ -1046,6 +1091,19 @@ function bindEvents() {
   });
 
   $("btnResetDraft").addEventListener("click", resetDraftFields);
+  if ($("btnDownloadUpdate")) {
+    $("btnDownloadUpdate").addEventListener("click", async () => {
+      if (!state.updateUrl) return;
+      await fetch("/api/app/open-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: state.updateUrl }),
+      });
+    });
+  }
+  if ($("btnDismissUpdate")) {
+    $("btnDismissUpdate").addEventListener("click", () => $("updateBanner").classList.add("hidden"));
+  }
   $("btnPreviewPdf").addEventListener("click", previewSettlementHtml);
   $("btnExportSettlementPdf").addEventListener("click", () => exportPdf("settlement"));
   $("btnExportBundlePdf").addEventListener("click", () => exportPdf("bundle"));
@@ -1114,6 +1172,7 @@ async function init() {
     state.onboardingShown = true;
     openCredModal();
   }
+  checkForUpdates();
   setInterval(() => inspectErp(false, true), 5000);
 }
 

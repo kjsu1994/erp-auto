@@ -5,6 +5,7 @@ import logging
 import subprocess
 from pathlib import Path
 from typing import Any
+import webbrowser
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -33,9 +34,15 @@ from core.preferences import (
     resolve_output_dir_with_fallback,
     save_preferences,
 )
+from core.version import APP_VERSION, GITHUB_REPO, check_github_latest_release
 from erp.approval_workflow import TEMP_AUTO_PDF_DIR, save_and_prepare_approval
 from erp.browser_manager import ErpBrowserManager
-from erp.voucher_filler import fill_voucher_in_context, inspect_context, save_probe_report
+from erp.voucher_filler import (
+    fill_voucher_in_context,
+    inspect_context,
+    prepare_new_voucher_in_context,
+    save_probe_report,
+)
 
 STATIC_DIR = get_resource_root() / "web" / "static"
 
@@ -65,10 +72,26 @@ def favicon():
 @app.get("/api/preferences")
 def api_get_preferences() -> dict[str, Any]:
     return {
+        "app_version": APP_VERSION,
         "preferences": load_preferences(),
         "browser": browser_mgr.status(),
         "credentials": get_credential_status(),
     }
+
+
+@app.get("/api/app/update-check")
+def api_app_update_check() -> dict[str, Any]:
+    return check_github_latest_release(timeout_sec=3.0)
+
+
+@app.post("/api/app/open-url")
+def api_app_open_url(payload: dict[str, Any]) -> dict[str, Any]:
+    url = str(payload.get("url") or "").strip()
+    allowed_prefix = f"https://github.com/{GITHUB_REPO}/"
+    if not url.startswith(allowed_prefix):
+        raise HTTPException(status_code=400, detail="허용되지 않은 URL입니다.")
+    webbrowser.open(url)
+    return {"ok": True, "url": url}
 
 
 @app.get("/api/credentials")
@@ -309,6 +332,14 @@ def api_erp_arrange() -> dict[str, Any]:
         return browser_mgr.arrange_side_by_side()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"창 정렬 실패: {exc}")
+
+
+@app.post("/api/erp/new-voucher")
+def api_erp_new_voucher() -> dict[str, Any]:
+    try:
+        return browser_mgr.execute(lambda: prepare_new_voucher_in_context(browser_mgr.get_context_unlocked()))
+    except Exception:
+        return {"ok": True, "action": "erp_not_open", "message": "좌측 입력란을 초기화했습니다."}
 
 
 @app.get("/api/erp/inspect")

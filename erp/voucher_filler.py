@@ -1064,3 +1064,85 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
             else (error_summary or "일부 항목을 확인해 주세요. 저장하지 말고 빨간색 표시 항목을 수정한 뒤 다시 시도하세요.")
         ),
     }
+
+
+def _is_approval_dialog_open(page) -> bool:
+    """Return True if SystemEver's electronic approval modal (#devDlgArea) is visibly open."""
+    try:
+        return bool(
+            page.evaluate("""() => {
+                const dlg = document.querySelector('#devDlgArea, .devDlgArea');
+                if (!dlg) return false;
+                const st = getComputedStyle(dlg);
+                if (st.display === 'none' || st.visibility === 'hidden') return false;
+                const r = dlg.getBoundingClientRect();
+                return r.width > 120 && r.height > 120;
+            }""")
+        )
+    except Exception:
+        return False
+
+
+def prepare_new_voucher_in_context(context) -> dict[str, Any]:
+    """
+    When the user starts a consecutive settlement ('새 정산'):
+      - If the approval modal (#devDlgArea) is still open, NEVER close it (warn user cleanly).
+      - If a previously saved voucher (#txtSlipMstID_txt != '') is loaded, click toolbar '신규'(type=11)
+        so the right ERP immediately prepares a fresh blank voucher for the next entry.
+      - If already blank/unsaved, leave as-is (Step 1 overwrite handles any unsaved rows).
+    """
+    main_target, _ = _find_voucher_targets(context)
+    if main_target is None:
+        return {"ok": True, "action": "erp_not_open", "message": "좌측 입력란을 초기화했습니다."}
+
+    page, main_frame, _ = main_target
+    if _is_approval_dialog_open(page):
+        return {
+            "ok": True,
+            "action": "approval_open",
+            "message": "좌측 입력란을 초기화했습니다. 오른쪽 결재상신 창을 먼저 완료하거나 닫은 뒤 진행하세요.",
+        }
+
+    try:
+        summary = main_frame.evaluate("() => window.__IMT_SPREAD__.readVoucherSummary()") or {}
+    except Exception:
+        summary = {}
+    slip_no = str(summary.get("slipNo") or "").strip()
+    if not slip_no:
+        return {"ok": True, "action": "already_blank", "message": "새 정산 입력 준비 완료!"}
+
+    clicked = _click_toolbar_button(main_frame, 11, "신규")
+    if not clicked:
+        return {
+            "ok": False,
+            "action": "new_click_failed",
+            "prev_slip_no": slip_no,
+            "message": f"이전 전표({slip_no})가 열려 있습니다. 오른쪽 ERP 상단 [신규] 버튼을 눌러주세요.",
+        }
+
+    deadline = time.time() + 4.0
+    cleared = False
+    while time.time() < deadline:
+        _confirm_row_delete_dialog(page, timeout_sec=0.35)
+        time.sleep(0.25)
+        try:
+            after = main_frame.evaluate("() => window.__IMT_SPREAD__.readVoucherSummary()") or {}
+        except Exception:
+            after = {}
+        if not str(after.get("slipNo") or "").strip():
+            cleared = True
+            break
+
+    if cleared:
+        return {
+            "ok": True,
+            "action": "clicked_new",
+            "prev_slip_no": slip_no,
+            "message": f"이전 전표({slip_no})를 정리하고 오른쪽 ERP를 새 빈 전표로 준비했습니다.",
+        }
+    return {
+        "ok": False,
+        "action": "still_loaded",
+        "prev_slip_no": slip_no,
+        "message": f"이전 전표({slip_no})가 아직 열려 있습니다. 오른쪽 ERP 상단 [신규]를 확인해 주세요.",
+    }

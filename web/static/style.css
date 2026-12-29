@@ -111,6 +111,42 @@ html, body {
 }
 .excel-upload-btn:hover { background: #dbeafe; }
 
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.update-close {
+  border: none;
+  background: transparent;
+  color: #607087;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 3px;
+}
+.update-close:hover { color: #182230; }
+.version-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-left: 4px;
+}
+
 /* SCROLLABLE MIDDLE BODY */
 .panel-body {
   flex: 1 1 auto;

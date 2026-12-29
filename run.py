@@ -35,6 +35,75 @@ def _setup_background_logging() -> Path:
     return log_path
 
 
+SINGLE_INSTANCE_MUTEX_NAME = "Local\\IMT_ERP_Settlement_Auto_SingleInstance"
+ERROR_ALREADY_EXISTS = 183
+_INSTANCE_MUTEX_HANDLE: int | None = None
+
+
+def _focus_existing_app_window() -> bool:
+    """Restore and bring an already-running IMT 정산 자동화 window to the foreground."""
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, "IMT 출장·외근 정산 자동화")
+        if not hwnd:
+            found: list[int] = []
+
+            @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+            def _cb(h, _lp):
+                if user32.IsWindowVisible(h):
+                    n = user32.GetWindowTextLengthW(h)
+                    if n > 0:
+                        buf = ctypes.create_unicode_buffer(n + 1)
+                        user32.GetWindowTextW(h, buf, n + 1)
+                        if "IMT 출장·외근 정산 자동화" in buf.value:
+                            found.append(int(h))
+                            return False
+                return True
+
+            user32.EnumWindows(_cb, 0)
+            hwnd = found[0] if found else 0
+
+        if hwnd:
+            SW_RESTORE = 9
+            user32.ShowWindow(hwnd, SW_RESTORE)
+            user32.SetForegroundWindow(hwnd)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _acquire_single_instance_mutex() -> tuple[bool, int | None]:
+    """
+    Create a per-user Windows named mutex to prevent duplicate EXE launches.
+    Returns (acquired, handle). When already running, focuses the existing window and returns (False, None).
+    """
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_MUTEX_NAME)
+        if not handle:
+            return True, None
+        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            _focus_existing_app_window()
+            return False, None
+        return True, int(handle)
+    except Exception:
+        return True, None
+
+
+def _release_single_instance_mutex(handle: int | None) -> None:
+    if not handle:
+        return
+    try:
+        ctypes.windll.kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
 def find_free_port(preferred: int = 8765) -> int:
     for port in (preferred, *range(8766, 8795)):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -118,6 +187,23 @@ def main() -> None:
         print("OK: run.py & web.server ready")
         return
 
+    global _INSTANCE_MUTEX_HANDLE
+    mutex_handle: int | None = None
+    if "--allow-multi" not in sys.argv:
+        acquired, mutex_handle = _acquire_single_instance_mutex()
+        if not acquired:
+            logging.info("Another instance is already running; focused existing window and exiting.")
+            return
+        _INSTANCE_MUTEX_HANDLE = mutex_handle
+
+    try:
+        _run_app(uvicorn, app, browser_mgr)
+    finally:
+        _release_single_instance_mutex(mutex_handle)
+        _INSTANCE_MUTEX_HANDLE = None
+
+
+def _run_app(uvicorn, app, browser_mgr) -> None:
     port = find_free_port(8765)
     ui_url = f"http://127.0.0.1:{port}"
     site = load_preferences().get("erp_site", "pms")

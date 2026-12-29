@@ -35,11 +35,19 @@
         </button>
         <div class="header-tools">
           <button type="button" id="btnLaunchErp" class="btn ghost xs" title="오른쪽 ERP 창을 열거나 앞으로 가져옵니다 (저장된 계정이 있으면 자동 로그인 후 전표입력까지 이동)">ERP 열기</button>
-          <button type="button" id="btnResetDraft" class="btn ghost xs" title="작성자·유류단가 유지하고 정산 내용만 초기화">새 정산</button>
+          <button type="button" id="btnResetDraft" class="btn ghost xs" title="작성자·유류단가 유지하고 정산 내용 초기화 (저장된 전표가 열려 있으면 오른쪽 ERP도 신규로 전환)">새 정산</button>
           <label class="excel-upload-btn" title="기존 외근/출장정산서 xlsm 불러오기">
             엑셀
             <input type="file" id="excelFileInput" accept=".xlsm,.xlsx" hidden>
           </label>
+        </div>
+      </div>
+
+      <div id="updateBanner" class="update-banner hidden">
+        <span id="updateBannerText">새 버전이 출시되었습니다.</span>
+        <div class="update-banner-actions">
+          <button type="button" id="btnDownloadUpdate" class="btn primary xs">다운로드</button>
+          <button type="button" id="btnDismissUpdate" class="update-close" title="닫기">×</button>
         </div>
       </div>
     </header>
@@ -338,7 +346,7 @@
   <div id="credModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="credModalTitle">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 id="credModalTitle">ERP 자동 로그인 설정</h3>
+        <h3 id="credModalTitle">ERP 자동 로그인 설정 <small id="appVersionTag" class="version-tag"></small></h3>
         <button type="button" id="btnCloseCredModal" class="modal-close" aria-label="닫기">×</button>
       </div>
       <p class="muted">

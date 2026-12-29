@@ -41,6 +41,7 @@
 </head>
 <body>
   <ul id="tlbPage_tbl" class="ulToolbar" style="display:flex; gap:8px; list-style:none; padding:4px 0; margin:0 0 8px;">
+    <li type="11" col="1"><a href="javascript:;" role="button" onclick="window.__doNew()">신규</a></li>
     <li type="13" col="3"><a href="javascript:;" role="button" onclick="window.__doSave()">저장</a></li>
     <li type="15" col="7" class="Dis"><a href="javascript:;" role="button" onclick="window.__doDelete()">삭제</a></li>
     <li type="16" col="10"><a href="javascript:;" role="button" onclick="window.__doRowDelete()">행삭제</a></li>
@@ -228,6 +229,14 @@
       if (delLi) delLi.classList.remove("Dis");
       const pop = window.parent.document.getElementById("messagePopup");
       if (pop) pop.style.display = "block";
+    };
+    window.__doNew = () => {
+      document.getElementById("txtSlipMstID_txt").value = "";
+      for (let i = 0; i < main.sheet._data.length; i += 1) {
+        main.sheet._data[i] = Array(mainHeaders.length).fill("");
+      }
+      for (const k of Object.keys(mgmtByRow)) delete mgmtByRow[k];
+      window.__recalcTotals();
     };
     window.__doDelete = () => {
       document.getElementById("txtSlipMstID_txt").value = "";

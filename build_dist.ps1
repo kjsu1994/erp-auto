@@ -14,11 +14,30 @@ $DistDir = Join-Path $RepoDir 'dist'
 function Resolve-ReleaseVersion([string]$Override) {
     $raw = if ($Override) { $Override.Trim() } else { '' }
     if (-not $raw) {
+        $verPy = Join-Path $RepoDir 'core\version.py'
+        $codeVer = ''
+        if (Test-Path $verPy) {
+            $m = Select-String -Path $verPy -Pattern 'APP_VERSION\s*=\s*"([^"]+)"' | Select-Object -First 1
+            if ($m) { $codeVer = $m.Matches[0].Groups[1].Value.Trim() }
+        }
+        $ghVer = ''
         try {
             Push-Location $RepoDir
             $ghTag = (& gh release list --limit 1 --json tagName -q '.[0].tagName' 2>$null | Select-Object -First 1)
-            if ($ghTag) { $raw = $ghTag.Trim() }
+            if ($ghTag) { $ghVer = ($ghTag.Trim() -replace '^[vV]', '') }
         } catch {} finally { Pop-Location }
+
+        if ($codeVer -and $ghVer) {
+            try {
+                if ([version]$codeVer -ge [version]$ghVer) { $raw = $codeVer } else { $raw = $ghVer }
+            } catch {
+                $raw = $codeVer
+            }
+        } elseif ($ghVer) {
+            $raw = $ghVer
+        } elseif ($codeVer) {
+            $raw = $codeVer
+        }
     }
     if (-not $raw) {
         try {
@@ -27,7 +46,7 @@ function Resolve-ReleaseVersion([string]$Override) {
             if ($gitTag) { $raw = $gitTag.Trim() }
         } catch {} finally { Pop-Location }
     }
-    if (-not $raw) { $raw = '1.4.0' }
+    if (-not $raw) { $raw = '1.5.0' }
     return ($raw -replace '^[vV]', '')
 }
 
