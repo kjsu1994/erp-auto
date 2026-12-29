@@ -311,9 +311,9 @@ function setFooterNote(cls, text) {
   el.title = text;
 }
 
-function currentDraftSignature(draft) {
+function currentDraftSignature(draft, mode = "settlement") {
   const fileSig = state.evidenceFiles.map((f) => `${f.name}:${f.size}`).join("|");
-  return JSON.stringify(draft) + "||" + fileSig;
+  return `${mode}||${JSON.stringify(draft)}||${fileSig}`;
 }
 
 async function exportPdf(mode) {
@@ -340,7 +340,7 @@ async function exportPdf(mode) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "PDF 생성 실패");
     state.lastOutputPath = data.primary_path;
-    state.lastPdfSignature = currentDraftSignature(draft);
+    state.lastPdfSignature = currentDraftSignature(draft, mode);
     $("btnOpenOutputFolder").classList.remove("hidden");
     $("btnCopyOutputPath").classList.remove("hidden");
     const msg = data.fallback_notice
@@ -528,8 +528,10 @@ async function prepareApproval() {
   const form = new FormData();
   form.append("draft_json", JSON.stringify(draft));
   form.append("output_dir", $("outputDir").value.trim());
+  const expectedMode = state.evidenceFiles.length ? "bundle" : "settlement";
+  const expectedSig = currentDraftSignature(draft, expectedMode);
   const canReusePdf =
-    Boolean(state.lastOutputPath) && state.lastPdfSignature === currentDraftSignature(draft);
+    Boolean(state.lastOutputPath) && state.lastPdfSignature === expectedSig;
   form.append("existing_pdf_path", canReusePdf ? state.lastOutputPath : "");
   state.evidenceFiles.forEach((f) => form.append("files", f, f.name));
 
@@ -540,7 +542,7 @@ async function prepareApproval() {
     renderSteps(data.steps);
     if (data.pdf_path) {
       state.lastOutputPath = data.pdf_path;
-      state.lastPdfSignature = currentDraftSignature(draft);
+      state.lastPdfSignature = expectedSig;
       $("btnOpenOutputFolder").classList.remove("hidden");
       $("btnCopyOutputPath").classList.remove("hidden");
     }
