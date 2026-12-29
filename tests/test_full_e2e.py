@@ -80,6 +80,9 @@ def test_full_live_two_tab_ui_pdf_and_erp_workflow(tmp_path: Path, monkeypatch):
         # Trigger form fill in Tab 1 UI and verify real-time preview renders exact 4 rows!
         def _fill_ui_and_read_preview():
             ui = browser_mgr._ui_page
+            # If running on a PC without saved credentials, dismiss first-run onboarding modal
+            if ui.locator("#credModal:not(.hidden)").count() > 0:
+                ui.click("#btnSkipCredModal")
             ui.fill("#employeeName", "김진수")
             ui.fill("#departmentName", "위성사업")
             ui.fill("#startDate", "2026-12-17")
@@ -197,6 +200,133 @@ def test_full_live_two_tab_ui_pdf_and_erp_workflow(tmp_path: Path, monkeypatch):
         for r_key in ("0", "1", "2", "3"):
             assert erp_state["mgmt_by_row"][r_key]["vendor"] == "김진수"
             assert erp_state["mgmt_by_row"][r_key]["project"] == "위성간라우팅_CKS-26-002"
+    finally:
+        browser_mgr.close()
+        server.should_exit = True
+        srv_thread.join(timeout=3)
+
+
+def test_first_time_onboarding_sync_24h_time_and_recent_project_chips(tmp_path: Path, monkeypatch):
+    import json
+    import core.credentials as cred_mod
+    import core.preferences as prefs_mod
+    from playwright.sync_api import sync_playwright
+
+    prefs_file = tmp_path / "prefs_ux.json"
+    prefs_file.write_text(
+        json.dumps(
+            {
+                "erp_site": "pms",
+                "employee_name": "이전사용자",
+                "department_name": "이전부서",
+                "recent_projects": [
+                    {"code": "PJT-1", "name": "첫번째"},
+                    {"code": "PJT-2", "name": "두번째"},
+                    {"code": "PJT-3", "name": "세번째"},
+                    {"code": "PJT-4", "name": "네번째"},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(prefs_mod, "PREFS_PATH", prefs_file)
+    monkeypatch.setattr(cred_mod, "CRED_PATH", tmp_path / "no_creds.dpapi")
+
+    port = _free_port()
+    ui_url = f"http://127.0.0.1:{port}"
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    srv_thread = threading.Thread(target=server.run, daemon=True)
+    srv_thread.start()
+
+    deadline = time.time() + 10
+    while not server.started and time.time() < deadline:
+        time.sleep(0.1)
+    assert server.started
+
+    fixture_html = (Path(__file__).resolve().parent / "fixture_systemever.html").read_text(encoding="utf-8")
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(channel="msedge", headless=True)
+            ctx = browser.new_context(viewport={"width": 600, "height": 900})
+            ui = ctx.new_page()
+            ui.goto(ui_url, wait_until="load")
+
+            # 1) First-run onboarding modal MUST auto-open when credentials are not saved
+            ui.wait_for_selector("#credModal:not(.hidden)", timeout=5000)
+            assert ui.locator("#btnSaveCredOnly").count() == 0
+            assert ui.locator("#btnSaveAndLogin").text_content() == "저장 및 지금 로그인"
+
+            # Unchecking auto-login switches primary button label to '설정 저장'
+            ui.uncheck("#credAutoLogin")
+            assert ui.locator("#btnSaveAndLogin").text_content() == "설정 저장"
+            ui.check("#credAutoLogin")
+
+            # Site toggle inside modal syncs with header site toggle
+            ui.click("#modalSiteToggle button[data-value='mfg']")
+            assert ui.locator("#siteToggle button[data-value='mfg']").evaluate("el => el.classList.contains('active')")
+            ui.click("#modalSiteToggle button[data-value='pms']")
+
+            # Dismiss onboarding modal via '나중에 하기'
+            ui.click("#btnSkipCredModal")
+            ui.wait_for_selector("#credModal", state="hidden", timeout=3000)
+
+            # 2) 24-hour time inputs (no AM/PM type="time", auto-format 1400 -> 14:00, 18 -> 18:00, invalid 25:00 hint)
+            assert ui.get_attribute("#departureTime", "type") == "text"
+            assert ui.get_attribute("#arrivalTime", "type") == "text"
+            ui.fill("#departureTime", "1400")
+            assert ui.input_value("#departureTime") == "14:00"
+            ui.fill("#arrivalTime", "18")
+            ui.locator("#arrivalTime").blur()
+            assert ui.input_value("#arrivalTime") == "18:00"
+
+            ui.fill("#departureTime", "25:00")
+            ui.locator("#departureTime").blur()
+            assert ui.locator("#departureTime").evaluate("el => el.classList.contains('field-error')")
+            assert ui.locator("#timeValidationHint:not(.hidden)").count() == 1
+
+            # Restore valid 14:00 and verify meal exclusion (14:00 >= 13:00 -> 0원 meal)
+            ui.fill("#departureTime", "14:00")
+            ui.locator("#departureTime").blur()
+            assert ui.locator("#timeValidationHint.hidden").count() == 1
+
+            # 3) Recent projects: max 3 displayed, tiny '×' button permanently removes an item
+            assert ui.locator("#recentProjects .chip-pill").count() == 3
+            assert [
+                ui.locator("#recentProjects .chip-select").nth(i).text_content() for i in range(3)
+            ] == ["PJT-1 · 첫번째", "PJT-2 · 두번째", "PJT-3 · 세번째"]
+
+            # Delete middle chip (PJT-2)
+            ui.locator("#recentProjects .chip-remove").nth(1).click()
+            ui.wait_for_function("() => document.querySelectorAll('#recentProjects .chip-pill').length === 2", timeout=4000)
+            saved_after = json.loads(prefs_file.read_text(encoding="utf-8"))
+            assert [x["code"] for x in saved_after["recent_projects"]] == ["PJT-1", "PJT-3"]
+
+            # 4) ERP identity auto-sync overwrites stale '이전사용자'/'이전부서' once ERP 전표입력 connects
+            def _open_mock_erp():
+                browser_mgr._ensure_browser_unlocked()
+                erp_page = browser_mgr._context.new_page()
+                erp_page.set_content(fixture_html, wait_until="load")
+                browser_mgr._erp_page = erp_page
+                return True
+
+            browser_mgr.execute(_open_mock_erp)
+            ui.click("#erpBadge")
+            ui.wait_for_function("() => document.getElementById('employeeName').value === '김진수'", timeout=5000)
+            assert ui.input_value("#departmentName") == "위성사업"
+            assert "자동 연동" in (ui.text_content("#identitySyncBadge") or "")
+
+            # Manual edit disables overwrite until user clicks sync badge
+            ui.fill("#departmentName", "임시부서")
+            ui.click("#erpBadge")
+            time.sleep(0.5)
+            assert ui.input_value("#departmentName") == "임시부서"
+            ui.click("#identitySyncBadge")
+            ui.wait_for_function("() => document.getElementById('departmentName').value === '위성사업'", timeout=5000)
+
+            browser.close()
     finally:
         browser_mgr.close()
         server.should_exit = True

@@ -48,12 +48,16 @@
     <main class="panel-body">
       <!-- Auto-filled Profile Strip -->
       <section class="profile-strip">
+        <div class="profile-head">
+          <span class="profile-title">작성자 정보</span>
+          <button type="button" id="identitySyncBadge" class="sync-badge" title="클릭하면 오른쪽 ERP 전표입력 화면에서 이름·귀속부서를 다시 불러옵니다">ERP 연결 시 자동 입력</button>
+        </div>
         <div class="grid-3">
           <label>이름 *
-            <input id="employeeName" placeholder="자동 감지" autocomplete="off">
+            <input id="employeeName" placeholder="ERP 자동 입력" autocomplete="off">
           </label>
           <label>귀속부서 *
-            <input id="departmentName" placeholder="자동 감지" autocomplete="off">
+            <input id="departmentName" placeholder="ERP 자동 입력" autocomplete="off">
           </label>
           <label>계정 구분
             <select id="accountClassMode">
@@ -74,13 +78,14 @@
           <label>복귀일 * (회계일)
             <input id="endDate" type="date">
           </label>
-          <label>출발시간
-            <input id="departureTime" type="time">
+          <label>출발시간 (24시)
+            <input id="departureTime" type="text" class="time-24" inputmode="numeric" maxlength="5" placeholder="HH:MM (예: 09:00)" list="time24Presets" autocomplete="off">
           </label>
-          <label>도착시간
-            <input id="arrivalTime" type="time">
+          <label>도착시간 (24시)
+            <input id="arrivalTime" type="text" class="time-24" inputmode="numeric" maxlength="5" placeholder="HH:MM (예: 18:00)" list="time24Presets" autocomplete="off">
           </label>
         </div>
+        <div id="timeValidationHint" class="time-hint hidden"></div>
         <label class="mt-8" id="lblDestination">외근지 *
           <input id="destination" placeholder="예: 한국항공우주연구원(대전)">
         </label>
@@ -213,12 +218,12 @@
         <summary>세부 옵션 (다일 외근 · 직원유형 · 적요 · 저장폴더)</summary>
         <div class="accordion-body">
           <div id="fieldWorkMultiDayBox">
-            <div class="section-label">2~5일차 외근 출발시간 (13시 이후 출발일만 입력)</div>
+            <div class="section-label">2~5일차 외근 출발시간 (24시, 13:00 이후 출발일만 입력)</div>
             <div class="grid-2">
-              <label>2일차<input class="later-time" type="time"></label>
-              <label>3일차<input class="later-time" type="time"></label>
-              <label>4일차<input class="later-time" type="time"></label>
-              <label>5일차<input class="later-time" type="time"></label>
+              <label>2일차<input class="later-time time-24" type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" list="time24Presets" autocomplete="off"></label>
+              <label>3일차<input class="later-time time-24" type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" list="time24Presets" autocomplete="off"></label>
+              <label>4일차<input class="later-time time-24" type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" list="time24Presets" autocomplete="off"></label>
+              <label>5일차<input class="later-time time-24" type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" list="time24Presets" autocomplete="off"></label>
             </div>
           </div>
 
@@ -299,9 +304,31 @@
         <button type="button" id="btnCopyOutputPath" class="btn ghost sm hidden">경로복사</button>
       </div>
 
-      <div id="pdfStatus" class="footer-note">저장·결재상신은 오른쪽 ERP 화면에서 확인 후 직접 클릭하세요.</div>
+      <div id="pdfStatus" class="footer-note">순서: ① 입력 후 [1단계] → ② 오른쪽 전표 확인 후 [2단계] → ③ 수신(팀장) 확인 후 [결재 상신]</div>
     </footer>
   </div>
+
+  <!-- 24-HOUR TIME QUICK PRESETS (30-min intervals) -->
+  <datalist id="time24Presets">
+    <option value="06:00"></option><option value="06:30"></option>
+    <option value="07:00"></option><option value="07:30"></option>
+    <option value="08:00"></option><option value="08:30"></option>
+    <option value="09:00"></option><option value="09:30"></option>
+    <option value="10:00"></option><option value="10:30"></option>
+    <option value="11:00"></option><option value="11:30"></option>
+    <option value="12:00"></option><option value="12:30"></option>
+    <option value="13:00"></option><option value="13:30"></option>
+    <option value="14:00"></option><option value="14:30"></option>
+    <option value="15:00"></option><option value="15:30"></option>
+    <option value="16:00"></option><option value="16:30"></option>
+    <option value="17:00"></option><option value="17:30"></option>
+    <option value="18:00"></option><option value="18:30"></option>
+    <option value="19:00"></option><option value="19:30"></option>
+    <option value="20:00"></option><option value="20:30"></option>
+    <option value="21:00"></option><option value="21:30"></option>
+    <option value="22:00"></option><option value="22:30"></option>
+    <option value="23:00"></option><option value="23:30"></option>
+  </datalist>
 
   <!-- AUTO LOGIN SETTINGS MODAL -->
   <div id="credModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="credModalTitle">
@@ -315,6 +342,13 @@
       </p>
       <div id="credSavedInfo" class="status-note hidden"></div>
       <div class="modal-fields">
+        <div class="modal-site-row">
+          <span class="modal-site-label">접속 ERP</span>
+          <div class="segmented" id="modalSiteToggle" role="group" aria-label="모달 ERP 사이트">
+            <button type="button" class="seg-btn active" data-value="pms">세종 PMS</button>
+            <button type="button" class="seg-btn" data-value="mfg">대전 MFG</button>
+          </div>
+        </div>
         <label>ERP 아이디 (이메일)
           <input id="credUserId" type="email" placeholder="예: jinsu.kim@imtplus.com" autocomplete="username">
         </label>
@@ -329,7 +363,7 @@
       <div id="credMsg" class="status-note hidden"></div>
       <div class="modal-actions">
         <button type="button" id="btnSaveAndLogin" class="btn accent">저장 및 지금 로그인</button>
-        <button type="button" id="btnSaveCredOnly" class="btn primary">저장만 하기</button>
+        <button type="button" id="btnSkipCredModal" class="btn ghost">나중에 하기</button>
         <button type="button" id="btnDeleteCred" class="btn ghost danger hidden">계정 삭제</button>
       </div>
     </div>

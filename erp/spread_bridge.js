@@ -449,8 +449,12 @@
   function readIdentity() {
     let dept = "";
     let emp = "";
-    const deptEl = document.querySelector("#txtRegDeptName_txt, input[name='txtRegDeptName_txt'], [fieldname='RegDeptName'] input");
-    const empEl = document.querySelector("#txtRegEmpName_txt, input[name='txtRegEmpName_txt'], [fieldname='RegEmpName'] input");
+    const deptEl = document.querySelector(
+      "#txtRegDeptName_txt, input[name='txtRegDeptName_txt'], [fieldname='RegDeptName'] input, #txtDeptName_txt, [fieldname='DeptName'] input"
+    );
+    const empEl = document.querySelector(
+      "#txtRegEmpName_txt, input[name='txtRegEmpName_txt'], [fieldname='RegEmpName'] input, #txtEmpName_txt, [fieldname='EmpName'] input"
+    );
     if (deptEl?.value) dept = String(deptEl.value).trim();
     if (empEl?.value) emp = String(empEl.value).trim();
 

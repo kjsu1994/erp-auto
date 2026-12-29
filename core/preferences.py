@@ -96,6 +96,7 @@ def resolve_output_dir(raw: str | None) -> Path:
 
 
 PREFS_PATH = get_app_data_dir() / "preferences.json"
+MAX_RECENT_PROJECTS = 3
 
 DEFAULT_PREFS: dict[str, Any] = {
     "erp_site": "pms",
@@ -122,6 +123,11 @@ def load_preferences() -> dict[str, Any]:
     out_dir = str(data.get("output_dir") or "").strip()
     if not out_dir or "pytest-of-" in out_dir.lower():
         data["output_dir"] = "."
+    recents = data.get("recent_projects")
+    if isinstance(recents, list):
+        data["recent_projects"] = recents[:MAX_RECENT_PROJECTS]
+    else:
+        data["recent_projects"] = []
     return data
 
 
@@ -143,11 +149,22 @@ def save_preferences(updates: dict[str, Any]) -> dict[str, Any]:
     code = str(updates.get("project_code") or "").strip()
     name = str(updates.get("project_name") or "").strip()
     if code:
-        recents: list[dict[str, str]] = [
-            item for item in data.get("recent_projects", []) if item.get("code") != code
-        ]
-        recents.insert(0, {"code": code, "name": name})
-        data["recent_projects"] = recents[:15]
+        prev_list = data.get("recent_projects", [])
+        prev_name = next((str(item.get("name") or "") for item in prev_list if item.get("code") == code), "")
+        recents: list[dict[str, str]] = [item for item in prev_list if item.get("code") != code]
+        recents.insert(0, {"code": code, "name": name or prev_name})
+        data["recent_projects"] = recents[:MAX_RECENT_PROJECTS]
 
     PREFS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return data
+
+
+def remove_recent_project(code: str) -> dict[str, Any]:
+    target = str(code or "").strip()
+    data = load_preferences()
+    if target:
+        data["recent_projects"] = [
+            item for item in data.get("recent_projects", []) if str(item.get("code") or "").strip() != target
+        ][:MAX_RECENT_PROJECTS]
+        PREFS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return data

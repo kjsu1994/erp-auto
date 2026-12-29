@@ -130,6 +130,7 @@ class FillVoucherRequest(BaseModel):
     accounting_date: str
     employee_name: str
     project_code: str
+    project_name: str = ""
     voucher_lines: list[VoucherLine]
     fill_management: bool = True
     clear_existing_rows: bool = True

@@ -28,6 +28,7 @@ from core.pdf_service import (
 )
 from core.preferences import (
     load_preferences,
+    remove_recent_project,
     resolve_output_dir,
     resolve_output_dir_with_fallback,
     save_preferences,
@@ -83,6 +84,8 @@ def api_save_credentials(payload: dict[str, Any]) -> dict[str, Any]:
     auto_login = bool(payload.get("auto_login", True))
     login_now = bool(payload.get("login_now", False))
     site = str(payload.get("site") or load_preferences().get("erp_site", "pms"))
+    if site in ("pms", "mfg"):
+        save_preferences({"erp_site": site})
     try:
         status = save_credentials(user_id=user_id, password=password_str, auto_login=auto_login)
     except ValueError as exc:
@@ -123,6 +126,11 @@ def api_erp_auto_login(payload: dict[str, Any]) -> dict[str, Any]:
 @app.post("/api/preferences")
 def api_save_preferences(payload: dict[str, Any]) -> dict[str, Any]:
     return {"preferences": save_preferences(payload)}
+
+
+@app.delete("/api/preferences/recent-projects")
+def api_delete_recent_project(code: str = "") -> dict[str, Any]:
+    return {"ok": True, "preferences": remove_recent_project(code)}
 
 
 @app.post("/api/calculate")
@@ -266,6 +274,14 @@ def api_erp_inspect(save_dump: bool = False) -> dict[str, Any]:
 def api_erp_fill(req: FillVoucherRequest) -> dict[str, Any]:
     try:
         result = browser_mgr.execute(lambda: fill_voucher_in_context(browser_mgr.get_context_unlocked(), req))
+        if result.get("success") and req.project_code.strip():
+            save_preferences(
+                {
+                    "employee_name": req.employee_name.strip() or None,
+                    "project_code": req.project_code.strip(),
+                    "project_name": req.project_name.strip(),
+                }
+            )
         return result
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -323,6 +339,21 @@ async def api_erp_prepare_approval(
         result = browser_mgr.execute(
             lambda: save_and_prepare_approval(browser_mgr.get_context_unlocked(), pdf_to_attach)
         )
+        if result.get("success"):
+            save_preferences(
+                {
+                    "erp_site": draft.erp_site,
+                    "employee_name": draft.employee_name or None,
+                    "employee_type": draft.employee_type,
+                    "department_name": draft.department_name or None,
+                    "account_class_mode": draft.account_class_mode,
+                    "fuel_type": draft.fuel_type,
+                    "fuel_unit_price": draft.fuel_unit_price,
+                    "project_code": draft.project_code,
+                    "project_name": draft.project_name,
+                    "output_dir": output_dir or None,
+                }
+            )
         result["fallback_notice"] = generated_notice
         return result
     except Exception as exc:
