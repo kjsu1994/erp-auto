@@ -524,7 +524,7 @@ async function launchErp(navigate = false) {
   const btn = $("btnLaunchErp");
   state.busy = true;
   if (btn) btn.disabled = true;
-  setErpBadge("pending", state.credSaved ? "ERP 창 · 자동 로그인 중..." : "ERP 창 여는 중...");
+  setErpBadge("pending", state.credSaved ? "ERP 열기 · 자동 로그인 중..." : "ERP 창 여는 중...");
   try {
     const res = await fetch("/api/erp/launch", {
       method: "POST",

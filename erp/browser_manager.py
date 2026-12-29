@@ -198,7 +198,7 @@ class ErpBrowserManager:
         if self._playwright is None:
             self._playwright = sync_playwright().start()
 
-        if not self._is_alive_unlocked():
+        if not self._is_alive_unlocked(pump=True):
             self._browser = self._playwright.chromium.launch(
                 channel="msedge",
                 headless=False,
@@ -208,13 +208,17 @@ class ErpBrowserManager:
             self._launched_once = True
             self._erp_page = None
 
-    def _find_erp_page_unlocked(self):
-        if self._erp_page is not None and not self._erp_page.is_closed():
-            return self._erp_page
+    def _find_erp_page_unlocked(self, pump: bool = False):
+        if self._erp_page is not None:
+            alive = self._pump_page_alive_unlocked(self._erp_page) if pump else (not self._erp_page.is_closed())
+            if alive:
+                return self._erp_page
+            self._erp_page = None
         if self._context is None:
             return None
-        for page in self._context.pages:
-            if not page.is_closed() and not _is_ui_url(page.url):
+        for page in list(self._context.pages):
+            alive = self._pump_page_alive_unlocked(page) if pump else (not page.is_closed())
+            if alive and not _is_ui_url(page.url):
                 self._erp_page = page
                 return page
         return None
@@ -324,7 +328,7 @@ class ErpBrowserManager:
 
         def _work() -> dict[str, Any]:
             self._ensure_browser_unlocked()
-            erp_page = self._find_erp_page_unlocked()
+            erp_page = self._find_erp_page_unlocked(pump=True)
             if erp_page is None:
                 self._erp_page = self._context.new_page()
                 self._erp_page.goto(erp_url, wait_until="domcontentloaded")
@@ -364,7 +368,7 @@ class ErpBrowserManager:
 
         def _work() -> dict[str, Any]:
             self._ensure_browser_unlocked()
-            erp_page = self._find_erp_page_unlocked()
+            erp_page = self._find_erp_page_unlocked(pump=True)
             if erp_page is None:
                 erp_page = self._context.new_page()
                 self._erp_page = erp_page
@@ -375,6 +379,16 @@ class ErpBrowserManager:
                 self._erp_page = erp_page
                 if not (erp_page.url or "").lower().startswith(erp_url.lower()):
                     erp_page.goto(erp_url, wait_until="domcontentloaded", timeout=30000)
+
+            def _aborted_closed() -> dict[str, Any]:
+                self._is_alive_unlocked(pump=True)
+                self._refresh_cached_status_unlocked()
+                return {
+                    "ok": False,
+                    "logged_in": False,
+                    "voucher_ready": False,
+                    "message": "ERP 창이 닫혔습니다. 'ERP 열기'를 다시 눌러주세요.",
+                }
 
             try:
                 erp_page.bring_to_front()
@@ -400,6 +414,8 @@ class ErpBrowserManager:
             deadline = time.time() + 10.0
             on_login_page = False
             while time.time() < deadline:
+                if not self._pump_page_alive_unlocked(erp_page):
+                    return _aborted_closed()
                 try:
                     if erp_page.locator("#txtLoginId:visible").count() > 0 and erp_page.locator("#inputLoginPwd:visible").count() > 0:
                         on_login_page = True
@@ -408,7 +424,8 @@ class ErpBrowserManager:
                         on_login_page = False
                         break
                 except Exception:
-                    pass
+                    if not self._pump_page_alive_unlocked(erp_page):
+                        return _aborted_closed()
                 time.sleep(0.35)
 
             if on_login_page:
@@ -420,6 +437,8 @@ class ErpBrowserManager:
                 logged_in = False
                 while time.time() < login_deadline:
                     time.sleep(0.5)
+                    if not self._pump_page_alive_unlocked(erp_page):
+                        return _aborted_closed()
                     try:
                         still_login = erp_page.locator("#inputLoginPwd:visible").count() > 0
                         if not still_login:
@@ -445,7 +464,8 @@ class ErpBrowserManager:
                                 "message": f"자동 로그인 실패: {err_text}",
                             }
                     except Exception:
-                        pass
+                        if not self._pump_page_alive_unlocked(erp_page):
+                            return _aborted_closed()
 
                 if not logged_in:
                     self._refresh_cached_status_unlocked()
@@ -565,6 +585,8 @@ class ErpBrowserManager:
             voucher_deadline = time.time() + 12.0
             final_diag = inspect_context(self._context)
             while not final_diag.get("main_voucher_found") and time.time() < voucher_deadline:
+                if not self._pump_page_alive_unlocked(erp_page):
+                    return _aborted_closed()
                 time.sleep(0.6)
                 final_diag = inspect_context(self._context)
 
@@ -587,7 +609,7 @@ class ErpBrowserManager:
         return self.execute(_work)
 
     def get_context_unlocked(self):
-        if not self._is_alive_unlocked():
+        if not self._is_alive_unlocked(pump=True):
             raise RuntimeError("오른쪽 ERP 브라우저가 닫혀 있습니다. 상단의 'ERP 열기'를 클릭하세요.")
         return self._context
 
