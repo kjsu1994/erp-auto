@@ -13,10 +13,14 @@ if (-not (Test-Path $PyExe)) {
     & $PipExe install -r (Join-Path $RepoDir 'requirements.txt')
 }
 
-Write-Host '[2/4] Ensuring PyInstaller is installed...'
+Write-Host '[2/4] Ensuring PyInstaller and pywebview are installed...'
 $PyInstallerExe = Join-Path $VenvDir 'Scripts\pyinstaller.exe'
 if (-not (Test-Path $PyInstallerExe)) {
     & $PipExe install pyinstaller -q
+}
+& $PyExe -c "import webview, clr" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    & $PipExe install pywebview -q
 }
 
 Write-Host '[3/4] Building standalone EXE into dist\ (no .py source exposed)...'
@@ -41,6 +45,11 @@ try {
             --workpath "$WorkDir\build" `
             --specpath "$WorkDir" `
             --collect-all playwright `
+            --collect-all webview `
+            --collect-all pythonnet `
+            --collect-all clr_loader `
+            --hidden-import webview `
+            --hidden-import clr `
             --hidden-import uvicorn.logging `
             --hidden-import uvicorn.loops `
             --hidden-import uvicorn.loops.auto `

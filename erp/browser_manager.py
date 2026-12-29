@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import base64
+import ctypes
+from ctypes import wintypes
 import logging
 import queue
 import threading
@@ -13,6 +15,33 @@ ERP_URLS = {
     "pms": "https://pms.systemevererp.com/",
     "mfg": "https://mfg.systemevererp.com/",
 }
+
+
+def get_primary_work_area() -> tuple[int, int, int, int]:
+    """Return primary monitor work area (left, top, width, height) excluding Windows taskbar."""
+    try:
+        rect = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(rect), 0):
+            w = max(800, int(rect.right - rect.left))
+            h = max(600, int(rect.bottom - rect.top))
+            return int(rect.left), int(rect.top), w, h
+    except Exception:
+        pass
+    return 0, 0, 1920, 1032
+
+
+def compute_side_by_side_bounds(work_area: tuple[int, int, int, int]) -> dict[str, Any]:
+    avail_l, avail_t, avail_w, avail_h = work_area
+    left_w = max(500, min(520, int(avail_w * 0.27)))
+    right_w = max(860, avail_w - left_w)
+    return {
+        "avail_l": avail_l,
+        "avail_t": avail_t,
+        "avail_w": avail_w,
+        "avail_h": avail_h,
+        "left_w": left_w,
+        "right_w": right_w,
+    }
 
 
 def _is_ui_url(url: str) -> bool:
@@ -39,16 +68,60 @@ class ErpBrowserManager:
         self._context = None
         self._erp_page = None
 
-        # Dedicated UI browser/context (left window in side-by-side mode)
+        # Dedicated UI browser/context (left window in Edge fallback mode)
         self._ui_browser = None
         self._ui_context = None
         self._ui_page = None
+
+        # Native pywebview (WebView2) left UI window when launched via run.py desktop mode
+        self._native_ui_window = None
+        self._native_work_area: tuple[int, int, int, int] | None = None
 
         self._side_by_side = False
         self._running = False
         self._launched_once = False
         self._lock = threading.Lock()
         self._cached_status: dict[str, Any] = {"open": False, "url": "", "page_count": 0}
+
+    def attach_native_ui_window(self, window, work_area: tuple[int, int, int, int]) -> None:
+        self._native_ui_window = window
+        self._native_work_area = work_area
+        self._side_by_side = work_area[2] >= 1360
+
+    def detach_native_ui_window(self) -> None:
+        self._native_ui_window = None
+
+    def open_native_preview(self, html: str) -> bool:
+        if self._native_ui_window is None:
+            return False
+        try:
+            import webview
+
+            webview.create_window(
+                "정산서 양식 미리보기",
+                html=html,
+                width=860,
+                height=920,
+                text_select=True,
+            )
+            return True
+        except Exception:
+            logging.exception("Failed to open native WebView2 preview window")
+            return False
+
+    def cleanup_closed_erp_if_needed(self) -> bool:
+        """Pump ERP browser state and immediately release dead msedge.exe memory if user closed only the ERP window."""
+        if not self._launched_once or not self._running:
+            return False
+        try:
+            def _check() -> bool:
+                alive = self._is_alive_unlocked(pump=True)
+                self._refresh_cached_status_unlocked()
+                return not alive
+
+            return self.execute(_check)
+        except Exception:
+            return False
 
     def _ensure_thread(self) -> None:
         with self._lock:
@@ -153,6 +226,8 @@ class ErpBrowserManager:
             return False
 
     def _is_ui_alive_unlocked(self, pump: bool = False) -> bool:
+        if self._native_ui_window is not None:
+            return True
         if self._ui_page is None:
             return False
         try:
@@ -235,9 +310,41 @@ class ErpBrowserManager:
             pass
 
     def _arrange_windows_unlocked(self) -> dict[str, Any]:
-        if not self._is_alive_unlocked():
+        erp_alive = self._is_alive_unlocked(pump=True)
+        erp_page = self._find_erp_page_unlocked() if erp_alive else None
+
+        # Native pywebview left UI window + Right Edge ERP window
+        if self._native_ui_window is not None:
+            work_area = self._native_work_area or get_primary_work_area()
+            b = compute_side_by_side_bounds(work_area)
+            avail_l, avail_t, avail_w, avail_h = b["avail_l"], b["avail_t"], b["avail_w"], b["avail_h"]
+            left_w, right_w = b["left_w"], b["right_w"]
+            try:
+                self._native_ui_window.move(avail_l, avail_t)
+                self._native_ui_window.resize(left_w, avail_h)
+            except Exception:
+                pass
+            if erp_page is not None:
+                if avail_w >= 1360:
+                    self._set_window_bounds_unlocked(
+                        self._context, erp_page, avail_l + left_w, avail_t, right_w, avail_h, state="normal"
+                    )
+                else:
+                    self._set_window_bounds_unlocked(self._context, erp_page, 0, 0, 0, 0, state="maximized")
+                try:
+                    erp_page.bring_to_front()
+                except Exception:
+                    pass
+            return {
+                "ok": True,
+                "mode": "native_side_by_side" if avail_w >= 1360 else "native_overlap",
+                "left_width": left_w,
+                "right_width": right_w,
+                "height": avail_h,
+            }
+
+        if not erp_alive:
             return {"ok": False, "mode": "none"}
-        erp_page = self._find_erp_page_unlocked()
         if not self._side_by_side or not self._is_ui_alive_unlocked() or erp_page is None:
             ref_page = self._ui_page if self._is_ui_alive_unlocked() else erp_page
             if ref_page is not None:
@@ -272,18 +379,28 @@ class ErpBrowserManager:
         }
 
     def start_workspace(self, ui_url: str, site: str = "pms") -> dict[str, Any]:
-        """Launch Side-by-Side Left UI Panel + Right SystemEver ERP Window (or 2 tabs on small screens)."""
+        """Launch Left UI (native pywebview if attached, else Edge) + Right SystemEver ERP Window."""
         erp_url = ERP_URLS.get(site, ERP_URLS["pms"])
 
         def _work() -> dict[str, Any]:
             self._ensure_browser_unlocked()
 
-            # Open ERP page first and measure available monitor work area
-            erp_page = self._find_erp_page_unlocked()
+            erp_page = self._find_erp_page_unlocked(pump=True)
             if erp_page is None:
                 erp_page = self._context.new_page()
                 self._erp_page = erp_page
             erp_page.goto(erp_url, wait_until="domcontentloaded")
+
+            # Native pywebview left UI mode: do NOT spawn a second msedge.exe!
+            if self._native_ui_window is not None:
+                layout = self._arrange_windows_unlocked()
+                self._refresh_cached_status_unlocked()
+                return {
+                    "launched": True,
+                    "ui_url": ui_url,
+                    "erp_url": self._erp_page.url,
+                    "layout": layout,
+                }
 
             avail = erp_page.evaluate(
                 "() => ({ l: screen.availLeft || 0, t: screen.availTop || 0, w: screen.availWidth, h: screen.availHeight })"
@@ -397,7 +514,7 @@ class ErpBrowserManager:
 
             pre_diag = inspect_context(self._context)
             if pre_diag.get("main_voucher_found"):
-                if focus_ui_after and self._is_ui_alive_unlocked():
+                if focus_ui_after and self._ui_page is not None and not self._ui_page.is_closed():
                     try:
                         self._ui_page.bring_to_front()
                     except Exception:
@@ -590,7 +707,7 @@ class ErpBrowserManager:
                 time.sleep(0.6)
                 final_diag = inspect_context(self._context)
 
-            if focus_ui_after and final_diag.get("main_voucher_found") and self._is_ui_alive_unlocked():
+            if focus_ui_after and final_diag.get("main_voucher_found") and self._ui_page is not None and not self._ui_page.is_closed():
                 try:
                     self._ui_page.bring_to_front()
                 except Exception:
@@ -653,7 +770,7 @@ class ErpBrowserManager:
 
             # Tier 1: Fast zero-spawn CDP Page.printToPDF on already-open UI/ERP Edge window
             for label, ctx, restore in (
-                ("ui-edge-cdp", self._ui_context if self._is_ui_alive_unlocked() else None, self._ui_page),
+                ("ui-edge-cdp", self._ui_context if (self._ui_context is not None and self._is_ui_alive_unlocked()) else None, self._ui_page),
                 ("erp-edge-cdp", self._context if self._is_alive_unlocked() else None, self._erp_page),
             ):
                 if ctx is None:

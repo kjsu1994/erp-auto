@@ -163,6 +163,14 @@ def api_pdf_preview(draft: SettlementDraft) -> str:
     return render_settlement_html(draft, calc)
 
 
+@app.post("/api/pdf/preview-window")
+def api_pdf_preview_window(draft: SettlementDraft) -> dict[str, Any]:
+    calc = calculate_settlement(draft)
+    html = render_settlement_html(draft, calc)
+    opened = browser_mgr.open_native_preview(html)
+    return {"ok": opened}
+
+
 @app.post("/api/pdf/generate")
 async def api_pdf_generate(
     draft_json: str = Form(...),

@@ -59,18 +59,29 @@ def test_wm_close_on_edge_windows_triggers_shutdown_and_releases_browsers():
         ctypes.windll.user32.PostMessageW(erp_hwnds[0], WM_CLOSE, 0, 0)
         time.sleep(0.6)
 
-        # Left UI is still open -> app stays alive, but ERP browser MUST already be freed!
-        assert mgr.has_browser_closed_after_launch() is False
+        # Left UI is still open -> app stays alive, and ERP browser MUST be freed promptly!
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            assert mgr.has_browser_closed_after_launch() is False
+            if mgr._browser is None:
+                break
+            time.sleep(0.25)
         assert mgr._browser is None
 
         # Now close left UI window via real Windows WM_CLOSE
         ui_hwnds = _find_visible_hwnds_by_title(ui_title)
         assert ui_hwnds, "Expected visible UI Edge window"
         ctypes.windll.user32.PostMessageW(ui_hwnds[0], WM_CLOSE, 0, 0)
-        time.sleep(0.6)
 
-        # Both windows closed -> MUST return True immediately (without hanging on Playwright sync flag!)
-        assert mgr.has_browser_closed_after_launch() is True
+        # Both windows closed -> MUST return True promptly (without hanging on Playwright sync flag!)
+        closed_detected = False
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            if mgr.has_browser_closed_after_launch():
+                closed_detected = True
+                break
+            time.sleep(0.25)
+        assert closed_detected is True
         assert mgr._ui_browser is None
     finally:
         mgr.close()

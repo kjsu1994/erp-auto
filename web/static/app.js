@@ -499,6 +499,19 @@ async function exportPdf(mode) {
 
 async function previewSettlementHtml() {
   const draft = collectDraft();
+  if (window.pywebview) {
+    try {
+      const r = await fetch("/api/pdf/preview-window", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(draft),
+      });
+      const data = await r.json();
+      if (r.ok && data.ok) return;
+    } catch (err) {
+      console.error(err);
+    }
+  }
   const res = await fetch("/api/pdf/preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
