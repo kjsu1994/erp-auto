@@ -6,7 +6,7 @@
   <title>IMT 출장·외근 정산 자동화</title>
   <link rel="icon" type="image/png" href="/static/logo.png">
   <link rel="shortcut icon" href="/static/logo.ico">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=1.5.3">
 </head>
 <body>
   <div class="panel-shell">
@@ -222,19 +222,22 @@
         </div>
       </details>
 
-      <!-- Smart Alert & Step Result Feedback -->
+      <!-- Smart Alert Feedback (Human-friendly Korean + optional collapsible tech details) -->
       <div id="erpAlertBox" class="alert-card hidden">
         <div class="alert-title" id="erpAlertTitle">확인 필요</div>
         <div class="alert-body" id="erpAlertBody"></div>
         <div id="erpCandidateChips" class="chips-row hidden"></div>
         <div class="alert-actions">
           <button type="button" id="btnFixField" class="btn primary-outline xs hidden">해당 항목 수정</button>
+          <button type="button" id="btnAlertQuickAction" class="btn primary xs hidden"></button>
           <button type="button" id="btnGoErpCheck" class="btn ghost xs">ERP 창 보기</button>
         </div>
+        <details id="erpAlertTechDetails" class="tech-details hidden">
+          <summary>기술 상세 (문의 시 복사)</summary>
+          <pre id="erpAlertTechText" class="tech-pre"></pre>
+          <button type="button" id="btnCopyTechDetail" class="btn ghost xs mt-6">상세 내용 복사</button>
+        </details>
       </div>
-
-      <div id="erpStepList" class="step-checklist hidden"></div>
-      <pre id="erpLog" class="log-box hidden"></pre>
     </main>
 
     <!-- STICKY BOTTOM ACTION DOCK -->
@@ -364,6 +367,7 @@
           </label>
         </div>
       </div>
+      <div id="probeResultMsg" class="status-note hidden"></div>
       <div class="modal-actions" style="justify-content: space-between;">
         <button type="button" id="btnSaveProbe" class="btn ghost xs">화면 진단 리포트 저장</button>
         <button type="button" id="btnDoneSettingsModal" class="btn primary sm">확인</button>
@@ -387,6 +391,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=1.5.3"></script>
 </body>
 </html>

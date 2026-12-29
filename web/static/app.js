@@ -230,7 +230,172 @@ function extractProjectCodeFromCandidate(text) {
   return match ? match[0] : String(text || "").trim();
 }
 
-function showErpAlert(title, body, invalidFields = [], candidates = []) {
+function formatStepsForTechDetail(steps) {
+  if (!Array.isArray(steps) || !steps.length) return "";
+  return steps.map((s) => `${s.ok ? "✓" : "✕"} ${s.step} — ${s.detail}`).join("\n");
+}
+
+function humanizeError(rawInput, fallbackTitle = "작업을 완료하지 못했습니다") {
+  const raw = String(rawInput?.message ?? rawInput ?? "").trim();
+  const low = raw.toLowerCase();
+
+  // 1) Local server / network / FormData fetch failure
+  if (
+    low.includes("failed to fetch") ||
+    low.includes("networkerror") ||
+    low.includes("load failed") ||
+    low.includes("err_connection") ||
+    low.includes("econnrefused") ||
+    low.includes("서버 응답 오류")
+  ) {
+    return {
+      title: "프로그램 내부 통신이 잠시 끊겼습니다",
+      body: "첨부한 파일이 다른 프로그램에서 열려 있지 않은지 확인하고 다시 시도해 주세요. 계속되면 앱을 닫았다가 다시 실행해 주세요.",
+      quickAction: null,
+      techDetail: raw,
+    };
+  }
+
+  // 2) Saved voucher overwrite guard
+  if (raw.includes("이미 저장된 전표") || raw.includes("전표번호가 이미")) {
+    return {
+      title: "이미 저장된 전표가 열려 있습니다",
+      body: "기존 전표가 덮어씌워지지 않도록 중단했습니다. 새 정산을 입력하려면 [새 정산 시작]을 눌러주세요.",
+      quickAction: "new_voucher",
+      techDetail: raw,
+    };
+  }
+
+  // 3) ERP browser window closed / not open
+  if (
+    low.includes("target page") ||
+    low.includes("browser has been closed") ||
+    low.includes("context or browser") ||
+    raw.includes("ERP 창이 열려 있지") ||
+    raw.includes("열린 ERP")
+  ) {
+    return {
+      title: "ERP 창이 닫혀 있습니다",
+      body: "아래 [ERP 열기] 버튼을 눌러 전표입력 화면을 다시 연 뒤 시도해 주세요.",
+      quickAction: "open_erp",
+      techDetail: raw,
+    };
+  }
+
+  // 4) ERP voucher screen not open
+  if (
+    raw.includes("전표입력 화면") ||
+    raw.includes("전표 그리드") ||
+    low.includes("main_voucher") ||
+    raw.includes("전표입력 열기 필요")
+  ) {
+    return {
+      title: "ERP [전표입력] 화면이 열려 있지 않습니다",
+      body: "오른쪽 ERP에서 'ESS회계 > 전표입력' 화면을 연 뒤 다시 시도해 주세요.",
+      quickAction: "open_erp",
+      techDetail: raw,
+    };
+  }
+
+  // 5) Timeout / ERP popup blocking / expired session
+  if (low.includes("timeout") || low.includes("timed out") || raw.includes("시간 초과")) {
+    return {
+      title: "ERP 화면 응답이 지연되고 있습니다",
+      body: "오른쪽 ERP 화면에 확인 팝업이 떠 있거나 로그인이 풀렸는지 확인한 뒤 다시 시도해 주세요.",
+      quickAction: "open_erp",
+      techDetail: raw,
+    };
+  }
+
+  // 6) Login / credentials
+  if (raw.includes("계정이 없습니다") || raw.includes("비밀번호") || raw.includes("자동 로그인") || raw.includes("로그인")) {
+    return {
+      title: "ERP 로그인을 확인해 주세요",
+      body: "ERP 아이디·비밀번호가 맞는지 확인하거나 [자동 로그인 설정]에서 계정을 다시 저장해 주세요.",
+      quickAction: "open_cred",
+      techDetail: raw,
+    };
+  }
+
+  // 7) File lock / permission / DLP
+  if (
+    low.includes("permissionerror") ||
+    low.includes("winerror 5") ||
+    low.includes("winerror 32") ||
+    low.includes("oserror") ||
+    raw.includes("액세스가 거부") ||
+    raw.includes("다른 프로세스") ||
+    raw.includes("파일을 읽지 못")
+  ) {
+    return {
+      title: "파일에 접근할 수 없습니다",
+      body: "선택한 파일이 엑셀·PDF 뷰어에서 열려 있다면 닫고 다시 시도해 주세요. 보안 디스크 파일은 다운로드 폴더로 복사 후 첨부해 보세요.",
+      quickAction: null,
+      techDetail: raw,
+    };
+  }
+
+  // 8) Encrypted or corrupted PDF
+  if (low.includes("pdfreaderror") || raw.includes("암호") || raw.includes("손상") || (low.includes("pypdf") && raw)) {
+    return {
+      title: "PDF 파일을 처리하지 못했습니다",
+      body: "첨부한 PDF가 암호로 잠겨 있거나 손상된 파일일 수 있습니다. 해당 파일을 제외하고 다시 시도해 주세요.",
+      quickAction: null,
+      techDetail: raw,
+    };
+  }
+
+  // 9) Approval modal / attachment failure
+  if (raw.includes("파일 등록 실패") || raw.includes("결재상신") || raw.includes("결재 창") || raw.includes("그룹웨어")) {
+    return {
+      title: "전자결재 화면 처리를 확인해 주세요",
+      body: "오른쪽 ERP 결재상신 창이 정상적으로 열려 있는지 확인한 뒤 다시 시도해 주세요.",
+      quickAction: null,
+      techDetail: raw,
+    };
+  }
+
+  // 10) Input validation errors
+  if (raw.includes("복귀일은 출발일보다") || raw.includes("입력할 금액") || raw.includes("필수 항목")) {
+    return {
+      title: "입력 내용을 확인해 주세요",
+      body: raw,
+      quickAction: null,
+      techDetail: "",
+    };
+  }
+  if (low.includes("validation error") || low.includes("json") || low.includes("unexpected token")) {
+    return {
+      title: "입력값 형식을 확인해 주세요",
+      body: "날짜·시간·금액 입력값을 다시 확인한 뒤 시도해 주세요.",
+      quickAction: null,
+      techDetail: raw,
+    };
+  }
+
+  // 11) Already clean Korean guidance without raw English stack/exception noise
+  const hasKorean = /[가-힣]/.test(raw);
+  const looksTechnical =
+    /(traceback|exception|error:|errno|winerror|typeerror|valueerror|http\s*5\d\d|at\s+\w+\.js|locator\(|playwright)/i.test(raw);
+  if (raw && hasKorean && !looksTechnical && raw.length <= 160) {
+    return {
+      title: fallbackTitle,
+      body: raw,
+      quickAction: null,
+      techDetail: "",
+    };
+  }
+
+  // 12) Generic fallback for any unknown English/technical error
+  return {
+    title: fallbackTitle,
+    body: "오른쪽 ERP 화면 상태를 확인한 뒤 다시 시도해 주세요. 문제가 계속되면 아래 [기술 상세]를 복사해 전달해 주세요.",
+    quickAction: null,
+    techDetail: raw,
+  };
+}
+
+function showErpAlert(title, body, invalidFields = [], candidates = [], options = {}) {
   const box = $("erpAlertBox");
   $("erpAlertTitle").textContent = title;
   $("erpAlertBody").textContent = body;
@@ -247,6 +412,47 @@ function showErpAlert(title, body, invalidFields = [], candidates = []) {
     fixBtn.classList.remove("hidden");
   } else {
     fixBtn.classList.add("hidden");
+  }
+
+  const quickBtn = $("btnAlertQuickAction");
+  const goErpBtn = $("btnGoErpCheck");
+  const quickAction = options.quickAction || null;
+  if (quickBtn) {
+    if (quickAction === "open_erp") {
+      quickBtn.textContent = "ERP 열기";
+      quickBtn.dataset.action = "open_erp";
+      quickBtn.classList.remove("hidden");
+      if (goErpBtn) goErpBtn.classList.add("hidden");
+    } else if (quickAction === "new_voucher") {
+      quickBtn.textContent = "새 정산 시작";
+      quickBtn.dataset.action = "new_voucher";
+      quickBtn.classList.remove("hidden");
+      if (goErpBtn) goErpBtn.classList.remove("hidden");
+    } else if (quickAction === "open_cred") {
+      quickBtn.textContent = "자동 로그인 설정";
+      quickBtn.dataset.action = "open_cred";
+      quickBtn.classList.remove("hidden");
+      if (goErpBtn) goErpBtn.classList.remove("hidden");
+    } else {
+      quickBtn.classList.add("hidden");
+      quickBtn.dataset.action = "";
+      if (goErpBtn) goErpBtn.classList.remove("hidden");
+    }
+  }
+
+  const techBox = $("erpAlertTechDetails");
+  const techPre = $("erpAlertTechText");
+  const techText = String(options.techDetail || "").trim();
+  if (techBox && techPre) {
+    if (techText) {
+      techPre.textContent = techText;
+      techBox.open = false;
+      techBox.classList.remove("hidden");
+    } else {
+      techPre.textContent = "";
+      techBox.open = false;
+      techBox.classList.add("hidden");
+    }
   }
 
   const chipsWrap = $("erpCandidateChips");
@@ -275,6 +481,11 @@ function showErpAlert(title, body, invalidFields = [], candidates = []) {
 
 function hideErpAlert() {
   $("erpAlertBox").classList.add("hidden");
+  const techBox = $("erpAlertTechDetails");
+  if (techBox) {
+    techBox.open = false;
+    techBox.classList.add("hidden");
+  }
   clearFieldErrors();
 }
 
@@ -574,8 +785,12 @@ async function exportPdf(mode) {
     setFooterNote("ok", msg);
     await loadPreferences();
   } catch (err) {
-    setFooterNote("error", `PDF 생성 실패: ${err.message}`);
-    showErpAlert("PDF 저장 실패", err.message);
+    const friendly = humanizeError(err, "PDF 저장에 실패했습니다");
+    setFooterNote("error", friendly.title);
+    showErpAlert(friendly.title, friendly.body, [], [], {
+      quickAction: friendly.quickAction,
+      techDetail: friendly.techDetail,
+    });
   } finally {
     state.busy = false;
     btnS.disabled = false;
@@ -614,7 +829,11 @@ async function previewSettlementHtml() {
     $("previewModal").classList.remove("hidden");
     requestAnimationFrame(fitPreviewIframeScale);
   } catch (err) {
-    showErpAlert("미리보기 오류", err.message);
+    const friendly = humanizeError(err, "미리보기를 열지 못했습니다");
+    showErpAlert(friendly.title, friendly.body, [], [], {
+      quickAction: friendly.quickAction,
+      techDetail: friendly.techDetail,
+    });
   }
 }
 
@@ -647,7 +866,12 @@ async function launchErp(navigate = false) {
     await inspectErp(false, true);
   } catch (err) {
     setErpBadge("error", "ERP 열기 실패");
-    showErpLog(err.message);
+    const friendly = humanizeError(err, "ERP 창을 열지 못했습니다");
+    setFooterNote("error", friendly.title);
+    showErpAlert(friendly.title, friendly.body, [], [], {
+      quickAction: friendly.quickAction,
+      techDetail: friendly.techDetail,
+    });
   } finally {
     state.busy = false;
     if (btn) btn.disabled = false;
@@ -668,7 +892,13 @@ async function inspectErp(saveDump = false, silent = false) {
     const data = await res.json();
     if (!data.ok) {
       setErpBadge("pending", "ERP 창 대기 중");
-      if (!silent) showErpLog(data.error || "ERP 화면을 확인하지 못했습니다.");
+      if (!silent) {
+        const friendly = humanizeError(data.error || "ERP 창이 열려 있지 않습니다", "ERP 연결을 확인해 주세요");
+        showErpAlert(friendly.title, friendly.body, [], [], {
+          quickAction: friendly.quickAction || "open_erp",
+          techDetail: friendly.techDetail,
+        });
+      }
       return data;
     }
 
@@ -711,40 +941,30 @@ async function inspectErp(saveDump = false, silent = false) {
     } else {
       setErpBadge("pending", "ERP 열림 · 전표입력 열기 필요");
     }
-    if (saveDump) {
-      showErpLog(`진단 리포트 저장: ${data.dump_path}`);
+    if (saveDump && $("probeResultMsg")) {
+      const pEl = $("probeResultMsg");
+      pEl.className = "status-note";
+      pEl.textContent = `진단 리포트 저장 완료: ${data.dump_path}`;
+      pEl.classList.remove("hidden");
     }
     return data;
   } catch (err) {
     if (!silent) {
-      setErpBadge("error", "진단 오류");
-      showErpLog(err.message);
+      setErpBadge("error", "연결 확인 오류");
+      const friendly = humanizeError(err, "ERP 연결을 확인하지 못했습니다");
+      showErpAlert(friendly.title, friendly.body, [], [], {
+        quickAction: friendly.quickAction || "open_erp",
+        techDetail: friendly.techDetail,
+      });
     }
     return null;
   }
 }
 
-function showErpLog(text) {
-  const el = $("erpLog");
-  el.textContent = typeof text === "string" ? text : JSON.stringify(text, null, 2);
-  el.classList.remove("hidden");
-}
-
-function renderSteps(steps) {
-  const box = $("erpStepList");
-  box.innerHTML = "";
-  (steps || []).forEach((s) => {
-    const div = document.createElement("div");
-    div.className = `step-item ${s.ok ? "ok" : "fail"}`;
-    div.textContent = `${s.ok ? "✓" : "✕"} ${s.step} — ${s.detail}`;
-    box.appendChild(div);
-  });
-  box.classList.remove("hidden");
-  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
-}
-
 async function fillErp() {
   hideErpAlert();
+  clearTimeout(state.calcTimer);
+  await runCalculate();
   if (!state.lastCalc || !state.lastCalc.voucher_lines.length) {
     showErpAlert("입력할 금액이 없습니다", "주행거리·유류단가 또는 금액 항목을 먼저 입력하세요.");
     return;
@@ -797,30 +1017,41 @@ async function fillErp() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {
+      throw new Error(`서버 응답 오류 (HTTP ${res.status})`);
+    }
     if (!res.ok) throw new Error(data.detail || "ERP 입력 실패");
-    renderSteps(data.steps);
     if (data.success) {
       hideErpAlert();
-      $("erpLog").classList.add("hidden");
       setStep2Highlight(true);
       await loadPreferences();
+      const rowCnt = (state.lastCalc?.voucher_lines || []).length;
       const warnNote = (data.warnings || []).length ? ` (${data.warnings[0]})` : "";
-      setFooterNote("ok", `1단계 완료!${warnNote} 오른쪽 전표를 확인한 뒤 [2단계]를 클릭하세요.`);
+      setFooterNote("ok", `✓ 전표 ${rowCnt}행 입력 완료${warnNote} — 오른쪽 ERP 확인 후 [2단계]를 눌러주세요.`);
     } else {
       setStep2Highlight(false);
-      const summary = data.error_summary || data.note || "일부 항목을 확인하세요.";
+      const rawSummary = data.error_summary || data.note || "일부 항목을 확인하세요.";
+      const friendly = humanizeError(rawSummary, "ERP 입력을 확인해 주세요");
+      const techText = formatStepsForTechDetail(data.steps);
       showErpAlert(
-        "ERP 코드 검증 확인 필요",
-        summary,
+        friendly.title,
+        friendly.body,
         data.invalid_fields || [],
-        data.project_candidates || []
+        data.project_candidates || [],
+        { quickAction: friendly.quickAction, techDetail: techText || friendly.techDetail }
       );
-      setFooterNote("error", summary);
+      setFooterNote("error", friendly.title);
     }
   } catch (err) {
-    showErpAlert("ERP 자동 입력 중단", err.message);
-    setFooterNote("error", err.message);
+    const friendly = humanizeError(err, "ERP 자동 입력을 중단했습니다");
+    showErpAlert(friendly.title, friendly.body, [], [], {
+      quickAction: friendly.quickAction,
+      techDetail: friendly.techDetail,
+    });
+    setFooterNote("error", friendly.title);
   } finally {
     state.busy = false;
     btn.disabled = false;
@@ -861,7 +1092,6 @@ async function prepareApproval() {
       throw new Error(txt || `서버 응답 오류 (HTTP ${res.status})`);
     }
     if (!res.ok) throw new Error(data.detail || "결재상신 준비 실패");
-    renderSteps(data.steps);
     if (data.pdf_saved_locally && data.pdf_path) {
       state.lastOutputPath = data.pdf_path;
       state.lastPdfSignature = expectedSig;
@@ -872,18 +1102,24 @@ async function prepareApproval() {
       hideErpAlert();
       setStep2Highlight(false);
       await loadPreferences();
-      setFooterNote("ok", data.note || "결재 준비 완료! 오른쪽 화면에서 [수신(팀장)] 확인 후 [결재 상신]을 클릭하세요.");
+      setFooterNote("ok", "✓ 저장 · PDF 첨부 완료 — 오른쪽 결재 창에서 [수신(팀장)] 확인 후 [결재 상신]을 눌러주세요.");
     } else {
-      showErpAlert("결재상신 준비 확인 필요", data.note || "오른쪽 ERP 화면을 확인해 주세요.");
-      setFooterNote("error", data.note || "결재상신 준비 확인 필요");
+      const rawSummary = data.note || "오른쪽 ERP 화면을 확인해 주세요.";
+      const friendly = humanizeError(rawSummary, "결재상신 준비를 확인해 주세요");
+      const techText = formatStepsForTechDetail(data.steps);
+      showErpAlert(friendly.title, friendly.body, [], [], {
+        quickAction: friendly.quickAction,
+        techDetail: techText || friendly.techDetail,
+      });
+      setFooterNote("error", friendly.title);
     }
   } catch (err) {
-    const msg =
-      err && /Failed to fetch/i.test(String(err.message || ""))
-        ? "로컬 서버와 통신이 끊겼습니다(Failed to fetch). 첨부 파일이 잠겨 있지 않은지 확인하거나 앱을 다시 실행해 주세요."
-        : err.message;
-    showErpAlert("결재상신 준비 중단", msg);
-    setFooterNote("error", msg);
+    const friendly = humanizeError(err, "결재상신 준비를 중단했습니다");
+    showErpAlert(friendly.title, friendly.body, [], [], {
+      quickAction: friendly.quickAction,
+      techDetail: friendly.techDetail,
+    });
+    setFooterNote("error", friendly.title);
   } finally {
     state.busy = false;
     btn.disabled = false;
@@ -921,8 +1157,6 @@ async function resetDraftFields() {
   $("btnCopyOutputPath").classList.add("hidden");
   renderEvidenceFiles();
   setStep2Highlight(false);
-  $("erpStepList").classList.add("hidden");
-  $("erpLog").classList.add("hidden");
   hideErpAlert();
   setFooterNote("", DEFAULT_FOOTER_NOTE);
   scheduleCalculate();
@@ -1038,7 +1272,8 @@ async function saveCredentials(loginNow) {
     }
   } catch (err) {
     msg.className = "status-note error";
-    msg.textContent = err.message;
+    const friendly = humanizeError(err, "로그인 설정 중 오류가 발생했습니다");
+    msg.textContent = `${friendly.title} — ${friendly.body}`;
   } finally {
     state.busy = false;
     $("btnSaveAndLogin").disabled = false;
@@ -1176,7 +1411,12 @@ function bindEvents() {
       renderCalculation(data.calculation);
       setFooterNote("ok", `엑셀 불러오기 완료: ${file.name}`);
     } catch (err) {
-      setFooterNote("error", `엑셀 오류: ${err.message}`);
+      const friendly = humanizeError(err, "엑셀 파일을 불러오지 못했습니다");
+      setFooterNote("error", friendly.title);
+      showErpAlert(friendly.title, friendly.body, [], [], {
+        quickAction: friendly.quickAction,
+        techDetail: friendly.techDetail,
+      });
     } finally {
       e.target.value = "";
     }
@@ -1244,6 +1484,26 @@ function bindEvents() {
     }
   });
   $("btnGoErpCheck").addEventListener("click", () => launchErp(false));
+  if ($("btnAlertQuickAction")) {
+    $("btnAlertQuickAction").addEventListener("click", () => {
+      const act = $("btnAlertQuickAction").dataset.action;
+      hideErpAlert();
+      if (act === "open_erp") launchErp(false);
+      else if (act === "new_voucher") resetDraftFields();
+      else if (act === "open_cred") openCredModal();
+    });
+  }
+  if ($("btnCopyTechDetail")) {
+    $("btnCopyTechDetail").addEventListener("click", async () => {
+      const txt = $("erpAlertTechText")?.textContent || "";
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        $("btnCopyTechDetail").textContent = "복사됨!";
+        setTimeout(() => ($("btnCopyTechDetail").textContent = "상세 내용 복사"), 1400);
+      } catch (_) {}
+    });
+  }
 
   $("btnAutoLoginSettings").addEventListener("click", openCredModal);
   $("btnCloseCredModal").addEventListener("click", () => $("credModal").classList.add("hidden"));

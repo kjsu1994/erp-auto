@@ -61,6 +61,17 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="IMT 출장·외근 정산 및 ERP 자동화", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _no_cache_ui_assets(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 

@@ -233,7 +233,56 @@ def test_comprehensive_all_fields_matrix_and_edge_cases(tmp_path: Path, monkeypa
             assert ui.input_value("#specialAccommodationCost") == ""
             assert ui.input_value("#descriptionOverride") == ""
 
-            # 7) Zero JS runtime or console errors throughout the entire matrix!
+            # 7) UX: Developer step logs (#erpStepList / #erpLog) removed; humanizeError translates all technical errors
+            assert ui.locator("#erpStepList").count() == 0
+            assert ui.locator("#erpLog").count() == 0
+            error_checks = ui.evaluate(
+                """() => {
+                    const cases = [
+                        ["TypeError: Failed to fetch", null],
+                        ["Target page, context or browser has been closed", "open_erp"],
+                        ["Page.click: Timeout 30000ms exceeded", "open_erp"],
+                        ["이미 저장된 전표(전표번호 20261229-0001)가 열려 있어 중단합니다.", "new_voucher"],
+                        ["PermissionError: [WinError 32] 다른 프로세스가 파일을 사용 중", null],
+                        ["pypdf.errors.PdfReadError: File has not been decrypted", null],
+                        ["TypeError: Cannot read properties of null (reading 'foo')", null],
+                    ];
+                    return cases.map(([raw, expectedAction]) => {
+                        const res = humanizeError(raw);
+                        return {
+                            raw,
+                            expectedAction,
+                            title: res.title,
+                            body: res.body,
+                            quickAction: res.quickAction,
+                            techDetail: res.techDetail,
+                        };
+                    });
+                }"""
+            )
+            for item in error_checks:
+                assert item["quickAction"] == item["expectedAction"], item
+                assert "Failed to fetch" not in item["body"]
+                assert "Target page" not in item["body"]
+                assert "Timeout" not in item["body"]
+                assert "TypeError" not in item["body"]
+                assert "PermissionError" not in item["body"]
+                assert item["techDetail"] == item["raw"]
+
+            # Render humanized alert card and verify collapsed tech details + one-click action button
+            ui.evaluate(
+                """() => {
+                    const f = humanizeError("Target page, context or browser has been closed");
+                    showErpAlert(f.title, f.body, [], [], { quickAction: f.quickAction, techDetail: f.techDetail });
+                }"""
+            )
+            ui.wait_for_selector("#erpAlertBox:not(.hidden)", timeout=3000)
+            assert ui.text_content("#erpAlertTitle") == "ERP 창이 닫혀 있습니다"
+            assert ui.text_content("#btnAlertQuickAction") == "ERP 열기"
+            assert ui.locator("#erpAlertTechDetails").evaluate("el => !el.classList.contains('hidden') && el.open === false")
+            assert ui.text_content("#erpAlertTechText") == "Target page, context or browser has been closed"
+
+            # 8) Zero JS runtime or console errors throughout the entire matrix!
             assert page_errors == [], f"JS page errors detected: {page_errors}"
             assert console_errors == [], f"Browser console errors detected: {console_errors}"
 
