@@ -194,8 +194,12 @@ html, body {
   color: var(--ok-fg);
 }
 
-.time-24 {
+.time-24,
+.money-input,
+.decimal-input {
   font-variant-numeric: tabular-nums;
+}
+.time-24 {
   letter-spacing: 0.3px;
 }
 .time-hint {
@@ -609,5 +613,45 @@ input.field-error, select.field-error, textarea.field-error {
   color: var(--ok-fg);
 }
 .status-note.error { background: var(--err-bg); color: var(--err-fg); }
+
+/* IN-APP A4 PREVIEW MODAL */
+.preview-modal-card {
+  background: #fff;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  width: 96%;
+  max-width: 900px;
+  height: 92vh;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.28);
+}
+.preview-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.preview-frame-wrap {
+  flex: 1 1 auto;
+  overflow: auto;
+  background: #e2e8f0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+.preview-iframe {
+  width: 794px;
+  height: 1123px;
+  border: none;
+  background: #fff;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.16);
+  transform-origin: top center;
+  flex: 0 0 auto;
+}
 
 .hidden { display: none !important; }

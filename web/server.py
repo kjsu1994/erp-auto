@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import asyncio
 import logging
+import secrets
 import subprocess
 from pathlib import Path
 from typing import Any
 import webbrowser
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -47,6 +49,7 @@ from erp.voucher_filler import (
 STATIC_DIR = get_resource_root() / "web" / "static"
 
 browser_mgr = ErpBrowserManager()
+_PREVIEW_DOCS: dict[str, str] = {}
 
 
 @asynccontextmanager
@@ -87,8 +90,9 @@ def api_app_update_check() -> dict[str, Any]:
 @app.post("/api/app/open-url")
 def api_app_open_url(payload: dict[str, Any]) -> dict[str, Any]:
     url = str(payload.get("url") or "").strip()
-    allowed_prefix = f"https://github.com/{GITHUB_REPO}/"
-    if not url.startswith(allowed_prefix):
+    allowed_github = f"https://github.com/{GITHUB_REPO}/"
+    is_local_preview = url.startswith("http://127.0.0.1:") and "/api/pdf/preview-doc/" in url
+    if not (url.startswith(allowed_github) or is_local_preview):
         raise HTTPException(status_code=400, detail="허용되지 않은 URL입니다.")
     webbrowser.open(url)
     return {"ok": True, "url": url}
@@ -186,12 +190,36 @@ def api_pdf_preview(draft: SettlementDraft) -> str:
     return render_settlement_html(draft, calc)
 
 
-@app.post("/api/pdf/preview-window")
-def api_pdf_preview_window(draft: SettlementDraft) -> dict[str, Any]:
+@app.post("/api/pdf/preview-doc")
+def api_pdf_preview_doc(draft: SettlementDraft, request: Request, native: bool = False) -> dict[str, Any]:
     calc = calculate_settlement(draft)
     html = render_settlement_html(draft, calc)
-    opened = browser_mgr.open_native_preview(html)
-    return {"ok": opened}
+    token = secrets.token_urlsafe(8)
+    _PREVIEW_DOCS[token] = html
+    while len(_PREVIEW_DOCS) > 8:
+        oldest = next(iter(_PREVIEW_DOCS))
+        _PREVIEW_DOCS.pop(oldest, None)
+    rel_url = f"/api/pdf/preview-doc/{token}"
+    native_opened = False
+    if native:
+        base = str(request.base_url).rstrip("/")
+        title = "출장정산서 양식 미리보기" if draft.kind == "business_trip" else "외근정산서 양식 미리보기"
+        native_opened = browser_mgr.open_native_preview_url(f"{base}{rel_url}", title=title)
+    return {
+        "ok": True,
+        "token": token,
+        "url": rel_url,
+        "html": html,
+        "native_opened": native_opened,
+    }
+
+
+@app.get("/api/pdf/preview-doc/{token}", response_class=HTMLResponse)
+def api_pdf_preview_doc_get(token: str) -> str:
+    html = _PREVIEW_DOCS.get(token)
+    if not html:
+        raise HTTPException(status_code=404, detail="미리보기 문서를 찾을 수 없습니다. 다시 미리보기를 눌러주세요.")
+    return html
 
 
 @app.post("/api/pdf/generate")
@@ -221,7 +249,7 @@ async def api_pdf_generate(
         )
         target_dir, fallback_notice = resolve_output_dir_with_fallback(output_dir.strip() or prefs["output_dir"])
         html = render_settlement_html(draft, calc)
-        settlement_pdf = browser_mgr.render_pdf_bytes(html)
+        settlement_pdf = await asyncio.to_thread(browser_mgr.render_pdf_bytes, html)
 
         attached_count = 0
         if mode == "bundle":
@@ -229,7 +257,7 @@ async def api_pdf_generate(
             for upload in files:
                 if upload.filename:
                     attachments.append((upload.filename, await upload.read()))
-            pdf_bytes = merge_pdfs(settlement_pdf, attachments)
+            pdf_bytes = await asyncio.to_thread(merge_pdfs, settlement_pdf, attachments)
             attached_count = len(attachments)
         else:
             pdf_bytes = settlement_pdf
@@ -240,7 +268,9 @@ async def api_pdf_generate(
         dialog_shown = False
         result_path: Path | None = None
         if prompt_save:
-            dialog_shown, chosen = browser_mgr.prompt_save_pdf_path(target_dir, default_path.name)
+            dialog_shown, chosen = await asyncio.to_thread(
+                browser_mgr.prompt_save_pdf_path, target_dir, default_path.name
+            )
             if dialog_shown:
                 if chosen is None:
                     return {
@@ -399,13 +429,13 @@ async def api_erp_prepare_approval(
         generated_notice = ""
         if pdf_to_attach is None:
             html = render_settlement_html(draft, calc)
-            settlement_pdf = browser_mgr.render_pdf_bytes(html)
+            settlement_pdf = await asyncio.to_thread(browser_mgr.render_pdf_bytes, html)
             attachments: list[tuple[str, bytes]] = []
             for upload in files:
                 if upload.filename:
                     attachments.append((upload.filename, await upload.read()))
             is_bundle = bool(attachments)
-            pdf_bytes = merge_pdfs(settlement_pdf, attachments) if is_bundle else settlement_pdf
+            pdf_bytes = await asyncio.to_thread(merge_pdfs, settlement_pdf, attachments) if is_bundle else settlement_pdf
 
             if keep_pdf_in_output_dir:
                 prefs = load_preferences()
@@ -431,8 +461,9 @@ async def api_erp_prepare_approval(
                 ephemeral_pdf = pdf_to_attach
                 pdf_saved_locally = False
 
-        result = browser_mgr.execute(
-            lambda: save_and_prepare_approval(browser_mgr.get_context_unlocked(), pdf_to_attach)
+        result = await asyncio.to_thread(
+            browser_mgr.execute,
+            lambda: save_and_prepare_approval(browser_mgr.get_context_unlocked(), pdf_to_attach),
         )
         if result.get("success"):
             save_preferences(

@@ -26,6 +26,7 @@
         <div class="header-icons">
           <button type="button" id="btnAutoLoginSettings" class="btn ghost xs">자동로그인</button>
           <button type="button" id="btnArrangeWindows" class="btn ghost xs" title="좌측 입력창과 우측 ERP 창을 나란히 정렬">창 정렬</button>
+          <button type="button" id="btnAdvancedSettings" class="btn ghost xs" title="고급 설정 (직원유형 · 적요 직접 지정 · 동작 옵션)">⚙</button>
         </div>
       </div>
 
@@ -127,7 +128,7 @@
             </select>
           </label>
           <label>도서·특수 실비(원)
-            <input id="specialAccommodationCost" type="number" min="0" step="100" value="0">
+            <input id="specialAccommodationCost" type="text" class="money-input" inputmode="numeric" placeholder="0" autocomplete="off">
           </label>
         </div>
       </section>
@@ -137,7 +138,7 @@
         <div class="section-label">자차 유류비 &amp; 감가상각</div>
         <div class="grid-3">
           <label>주행거리(km)
-            <input id="distanceKm" type="number" min="0" step="0.1" value="0">
+            <input id="distanceKm" type="text" class="decimal-input" inputmode="decimal" placeholder="0" autocomplete="off">
           </label>
           <label>차량 연료
             <select id="fuelType">
@@ -147,7 +148,7 @@
             </select>
           </label>
           <label>유류단가(원)
-            <input id="fuelUnitPrice" type="number" min="0" step="1" value="0">
+            <input id="fuelUnitPrice" type="text" class="money-input" inputmode="numeric" placeholder="0" autocomplete="off">
           </label>
         </div>
         <div id="breakdownGrid" class="breakdown-grid mt-8"></div>
@@ -163,13 +164,13 @@
         <div class="accordion-body">
           <div class="grid-2">
             <label>통행료 (원)
-              <input id="tollAmount" type="number" min="0" step="100" value="0">
+              <input id="tollAmount" type="text" class="money-input" inputmode="numeric" placeholder="0" autocomplete="off">
             </label>
             <label>통행료 내역
               <input id="tollDetail" placeholder="예: 고속도로 통행료">
             </label>
             <label>기타 실비 (원)
-              <input id="otherAmount" type="number" min="0" step="100" value="0">
+              <input id="otherAmount" type="text" class="money-input" inputmode="numeric" placeholder="0" autocomplete="off">
             </label>
             <label>기타 내역
               <input id="otherDetail" placeholder="예: 주차비">
@@ -183,7 +184,7 @@
                 <option>고속버스</option><option>시외버스</option><option>기차</option>
                 <option>항공</option><option>택시</option><option>기타</option>
               </select>
-              <input class="transit-amount" type="number" min="0" step="100" placeholder="금액(원)">
+              <input class="transit-amount money-input" type="text" inputmode="numeric" placeholder="0" autocomplete="off">
             </div>
             <div class="transit-row">
               <select class="transit-mode">
@@ -191,7 +192,7 @@
                 <option>고속버스</option><option>시외버스</option><option>기차</option>
                 <option>항공</option><option>택시</option><option>기타</option>
               </select>
-              <input class="transit-amount" type="number" min="0" step="100" placeholder="금액(원)">
+              <input class="transit-amount money-input" type="text" inputmode="numeric" placeholder="0" autocomplete="off">
             </div>
             <div class="transit-row">
               <select class="transit-mode">
@@ -199,7 +200,7 @@
                 <option>고속버스</option><option>시외버스</option><option>기차</option>
                 <option>항공</option><option>택시</option><option>기타</option>
               </select>
-              <input class="transit-amount" type="number" min="0" step="100" placeholder="금액(원)">
+              <input class="transit-amount money-input" type="text" inputmode="numeric" placeholder="0" autocomplete="off">
             </div>
           </div>
         </div>
@@ -218,62 +219,6 @@
             <input type="file" id="evidenceFileInput" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp" hidden>
           </div>
           <ul id="evidenceList" class="file-chips"></ul>
-        </div>
-      </details>
-
-      <!-- Accordion 3: Multi-day FieldWork & Advanced Options -->
-      <details class="accordion">
-        <summary>세부 옵션 (다일 외근 · 직원유형 · 적요 · 저장폴더)</summary>
-        <div class="accordion-body">
-          <div id="fieldWorkMultiDayBox">
-            <div class="section-label">2~5일차 외근 출발시간 (24시, 13:00 이후 출발일만 입력)</div>
-            <div class="grid-2">
-              <label>2일차<input class="later-time time-24" type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" list="time24Presets" autocomplete="off"></label>
-              <label>3일차<input class="later-time time-24" type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" list="time24Presets" autocomplete="off"></label>
-              <label>4일차<input class="later-time time-24" type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" list="time24Presets" autocomplete="off"></label>
-              <label>5일차<input class="later-time time-24" type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" list="time24Presets" autocomplete="off"></label>
-            </div>
-          </div>
-
-          <div class="grid-2 mt-10">
-            <label>직원 유형
-              <select id="employeeType">
-                <option value="일반">일반</option>
-                <option value="재택근무자">재택근무자</option>
-                <option value="식대정액 외부근무자">식대정액 외부근무자</option>
-              </select>
-            </label>
-            <label>PDF 저장 폴더
-              <input id="outputDir" placeholder="브라우저 기본 다운로드 폴더">
-            </label>
-          </div>
-
-          <label class="mt-8">적요 직접 지정 (비워두면 자동 생성)
-            <input id="descriptionOverride" placeholder="자동: 이름 외근비(MM-DD~MM-DD)_프로젝트코드">
-          </label>
-
-          <div class="opt-checks mt-8">
-            <label class="checkbox-label">
-              <input type="checkbox" id="chkClearExistingRows" checked>
-              기존 미저장 행 지우고 1행부터 다시 입력
-            </label>
-            <label class="checkbox-label">
-              <input type="checkbox" id="chkFillManagement" checked>
-              하단 관리항목(프로젝트번호)까지 자동 입력
-            </label>
-            <label class="checkbox-label">
-              <input type="checkbox" id="chkKeepStep2Pdf">
-              2단계 실행 시 PDF를 저장 폴더에도 보관
-            </label>
-            <label class="checkbox-label">
-              <input type="checkbox" id="includeZeroPairs">
-              0원 분개 쌍도 4행 모두 포함
-            </label>
-          </div>
-
-          <div class="mt-8">
-            <button type="button" id="btnSaveProbe" class="btn ghost xs">화면 진단 리포트 저장</button>
-          </div>
         </div>
       </details>
 
@@ -377,6 +322,67 @@
         <button type="button" id="btnSaveAndLogin" class="btn accent">저장 및 지금 로그인</button>
         <button type="button" id="btnSkipCredModal" class="btn ghost">나중에 하기</button>
         <button type="button" id="btnDeleteCred" class="btn ghost danger hidden">계정 삭제</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ADVANCED SETTINGS MODAL -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="settingsModalTitle">고급 설정</h3>
+        <button type="button" id="btnCloseSettingsModal" class="modal-close" aria-label="닫기">×</button>
+      </div>
+      <p class="muted">평소 기본값으로 사용하시면 되며, 예외가 필요할 때만 변경하세요.</p>
+      <div class="modal-fields">
+        <label>직원 유형
+          <select id="employeeType">
+            <option value="일반">일반</option>
+            <option value="재택근무자">재택근무자</option>
+            <option value="식대정액 외부근무자">식대정액 외부근무자</option>
+          </select>
+        </label>
+        <label>적요 직접 지정 (비워두면 자동 생성)
+          <input id="descriptionOverride" placeholder="자동: 이름 외근비(MM-DD~MM-DD)_프로젝트코드">
+        </label>
+        <div class="opt-checks mt-8">
+          <label class="checkbox-label">
+            <input type="checkbox" id="chkClearExistingRows" checked>
+            기존 미저장 행 지우고 1행부터 다시 입력
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="chkFillManagement" checked>
+            하단 관리항목(프로젝트번호)까지 자동 입력
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="chkKeepStep2Pdf">
+            2단계 실행 시 PDF를 다운로드 폴더에도 보관
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="includeZeroPairs">
+            0원 분개 쌍도 4행 모두 포함
+          </label>
+        </div>
+      </div>
+      <div class="modal-actions" style="justify-content: space-between;">
+        <button type="button" id="btnSaveProbe" class="btn ghost xs">화면 진단 리포트 저장</button>
+        <button type="button" id="btnDoneSettingsModal" class="btn primary sm">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- IN-APP A4 SETTLEMENT PREVIEW MODAL -->
+  <div id="previewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="previewModalTitle">
+    <div class="preview-modal-card">
+      <div class="modal-head">
+        <h3 id="previewModalTitle">정산서 양식 미리보기</h3>
+        <div class="preview-head-actions">
+          <button type="button" id="btnOpenPreviewExternal" class="btn primary-outline xs">큰 창으로 보기</button>
+          <button type="button" id="btnClosePreviewModal" class="modal-close" aria-label="닫기">×</button>
+        </div>
+      </div>
+      <div id="previewFrameWrap" class="preview-frame-wrap">
+        <iframe id="previewFrame" class="preview-iframe" title="정산서 양식 미리보기"></iframe>
       </div>
     </div>
   </div>

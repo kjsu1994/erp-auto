@@ -16,6 +16,7 @@ const state = {
   userEditedIdentity: false,
   lastSyncedIdentity: { employeeName: "", departmentName: "" },
   updateUrl: "",
+  lastPreviewUrl: "",
 };
 
 const DEFAULT_FOOTER_NOTE =
@@ -133,6 +134,67 @@ function fmtWon(n) {
   return `${Number(n || 0).toLocaleString("ko-KR")}원`;
 }
 
+function parseMoneyInt(raw) {
+  const digits = String(raw ?? "").replace(/[^\d]/g, "");
+  return digits ? Number(digits) : 0;
+}
+
+function formatMoneyValue(num) {
+  const n = Number(num || 0);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return Math.trunc(n).toLocaleString("ko-KR");
+}
+
+function handleMoneyInput(el) {
+  const prev = String(el.value || "");
+  const selStart = el.selectionStart ?? prev.length;
+  const digitsBeforeCursor = prev.slice(0, selStart).replace(/[^\d]/g, "").length;
+  const allDigits = prev.replace(/[^\d]/g, "").replace(/^0+(?=\d)/, "");
+  const formatted = allDigits === "" || allDigits === "0" ? "" : Number(allDigits).toLocaleString("ko-KR");
+  if (el.value !== formatted) {
+    el.value = formatted;
+    let seen = 0;
+    let nextPos = formatted.length;
+    for (let i = 0; i < formatted.length; i += 1) {
+      if (/\d/.test(formatted[i])) seen += 1;
+      if (seen >= digitsBeforeCursor) {
+        nextPos = digitsBeforeCursor === 0 ? 0 : i + 1;
+        break;
+      }
+    }
+    try {
+      el.setSelectionRange(nextPos, nextPos);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function parseDecimal(raw) {
+  const cleaned = String(raw ?? "").replace(/,/g, "").trim();
+  if (!cleaned) return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function formatDecimalValue(num) {
+  const n = Number(num || 0);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return String(n);
+}
+
+function handleDecimalInput(el) {
+  let s = String(el.value || "").replace(/[^\d.]/g, "");
+  const dotIdx = s.indexOf(".");
+  if (dotIdx !== -1) {
+    s = s.slice(0, dotIdx + 1) + s.slice(dotIdx + 1).replace(/\./g, "");
+  }
+  // Remove leading zeros like "060" -> "60", while keeping "0.5"
+  s = s.replace(/^0+(?=\d)/, "");
+  if (s === "0") s = "";
+  if (el.value !== s) el.value = s;
+}
+
 function setSegmented(containerId, value) {
   $(containerId).querySelectorAll(".seg-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.value === value);
@@ -142,7 +204,9 @@ function setSegmented(containerId, value) {
 function applyKindUI() {
   const isTrip = state.kind === "business_trip";
   $("tripOnlySection").classList.toggle("hidden", !isTrip);
-  $("fieldWorkMultiDayBox").classList.toggle("hidden", isTrip);
+  if (!isTrip && $("startDate").value && $("endDate").value !== $("startDate").value) {
+    $("endDate").value = $("startDate").value;
+  }
   $("lblDestination").childNodes[0].textContent = isTrip ? "출장지 *" : "외근지 *";
   $("lblResult").childNodes[0].textContent = isTrip ? "출장 결과 *" : "외근 결과 *";
 }
@@ -218,11 +282,10 @@ function collectDraft() {
   const transits = [...document.querySelectorAll(".transit-row")]
     .map((row) => ({
       mode: row.querySelector(".transit-mode").value,
-      amount: Number(row.querySelector(".transit-amount").value || 0),
+      amount: parseMoneyInt(row.querySelector(".transit-amount").value),
     }))
     .filter((t) => t.mode || t.amount > 0);
 
-  const laterTimes = [...document.querySelectorAll(".later-time")].map((el) => parseTime24(el.value, false).value);
   const descOverride = $("descriptionOverride").value.trim();
 
   return {
@@ -236,19 +299,19 @@ function collectDraft() {
     end_date: $("endDate").value || $("startDate").value || todayIso(),
     departure_time: parseTime24($("departureTime").value, false).value,
     arrival_time: parseTime24($("arrivalTime").value, false).value,
-    later_departure_times: laterTimes,
+    later_departure_times: [],
     destination: $("destination").value.trim(),
     project_name: $("projectName").value.trim(),
     project_code: $("projectCode").value.trim(),
     result: $("result").value.trim(),
     accommodation_region: $("accommodationRegion").value,
-    special_accommodation_cost: Number($("specialAccommodationCost").value || 0),
-    distance_km: Number($("distanceKm").value || 0),
+    special_accommodation_cost: parseMoneyInt($("specialAccommodationCost").value),
+    distance_km: parseDecimal($("distanceKm").value),
     fuel_type: $("fuelType").value,
-    fuel_unit_price: Number($("fuelUnitPrice").value || 0),
-    toll_amount: Number($("tollAmount").value || 0),
+    fuel_unit_price: parseMoneyInt($("fuelUnitPrice").value),
+    toll_amount: parseMoneyInt($("tollAmount").value),
     toll_detail: $("tollDetail").value.trim(),
-    other_amount: Number($("otherAmount").value || 0),
+    other_amount: parseMoneyInt($("otherAmount").value),
     other_detail: $("otherDetail").value.trim(),
     transits,
     include_zero_pairs: $("includeZeroPairs").checked,
@@ -260,7 +323,6 @@ function applyDraftToForm(draft) {
   state.kind = draft.kind || "field_work";
   setErpSite(draft.erp_site || state.erpSite);
   setSegmented("kindToggle", state.kind);
-  applyKindUI();
 
   if (draft.employee_name) $("employeeName").value = draft.employee_name;
   if (draft.department_name) $("departmentName").value = draft.department_name;
@@ -268,6 +330,7 @@ function applyDraftToForm(draft) {
   $("accountClassMode").value = draft.account_class_mode || "auto";
   $("startDate").value = draft.start_date || todayIso();
   $("endDate").value = draft.end_date || draft.start_date || todayIso();
+  applyKindUI();
   $("departureTime").value = (draft.departure_time || "").slice(0, 5);
   $("arrivalTime").value = (draft.arrival_time || "").slice(0, 5);
   $("destination").value = draft.destination || "";
@@ -275,22 +338,19 @@ function applyDraftToForm(draft) {
   $("projectCode").value = draft.project_code || "";
   $("result").value = draft.result || "";
   $("accommodationRegion").value = draft.accommodation_region || "서울·경기";
-  $("specialAccommodationCost").value = draft.special_accommodation_cost || 0;
-  $("distanceKm").value = draft.distance_km || 0;
+  $("specialAccommodationCost").value = formatMoneyValue(draft.special_accommodation_cost);
+  $("distanceKm").value = formatDecimalValue(draft.distance_km);
   $("fuelType").value = draft.fuel_type || "휘발유·경유";
-  $("fuelUnitPrice").value = draft.fuel_unit_price || 0;
-  $("tollAmount").value = draft.toll_amount || 0;
+  $("fuelUnitPrice").value = formatMoneyValue(draft.fuel_unit_price);
+  $("tollAmount").value = formatMoneyValue(draft.toll_amount);
   $("tollDetail").value = draft.toll_detail || "";
-  $("otherAmount").value = draft.other_amount || 0;
+  $("otherAmount").value = formatMoneyValue(draft.other_amount);
   $("otherDetail").value = draft.other_detail || "";
 
   [...document.querySelectorAll(".transit-row")].forEach((row, i) => {
     const t = (draft.transits || [])[i];
     row.querySelector(".transit-mode").value = t?.mode || "";
-    row.querySelector(".transit-amount").value = t?.amount || "";
-  });
-  [...document.querySelectorAll(".later-time")].forEach((inp, i) => {
-    inp.value = ((draft.later_departure_times || [])[i] || "").slice(0, 5);
+    row.querySelector(".transit-amount").value = formatMoneyValue(t?.amount);
   });
 }
 
@@ -439,9 +499,29 @@ function renderEvidenceFiles() {
   }
 }
 
-function addEvidenceFiles(fileList) {
-  for (const f of fileList) state.evidenceFiles.push(f);
+async function addEvidenceFiles(fileList) {
+  const failedNames = [];
+  for (const f of fileList) {
+    try {
+      // Buffer into memory immediately so later Step 2 fetch() never fails with
+      // ERR_UPLOAD_FILE_CHANGED / DLP lock on network or security disks.
+      const buf = await f.arrayBuffer();
+      const memFile = new File([buf], f.name, {
+        type: f.type || "application/octet-stream",
+        lastModified: f.lastModified || Date.now(),
+      });
+      state.evidenceFiles.push(memFile);
+    } catch (_) {
+      failedNames.push(f.name);
+    }
+  }
   renderEvidenceFiles();
+  if (failedNames.length) {
+    showErpAlert(
+      "첨부 파일 읽기 실패",
+      `파일을 읽지 못했습니다: ${failedNames.join(", ")} (다른 프로그램에서 열려 있거나 보안 디스크 접근이 제한된 파일일 수 있습니다. 바탕화면/다운로드로 복사 후 다시 첨부해 보세요.)`
+    );
+  }
 }
 
 function setFooterNote(cls, text) {
@@ -470,7 +550,7 @@ async function exportPdf(mode) {
   const form = new FormData();
   form.append("draft_json", JSON.stringify(draft));
   form.append("mode", mode);
-  form.append("output_dir", $("outputDir").value.trim());
+  form.append("output_dir", "");
   form.append("prompt_save", window.pywebview ? "true" : "false");
   if (mode === "bundle") {
     state.evidenceFiles.forEach((f) => form.append("files", f, f.name));
@@ -503,32 +583,38 @@ async function exportPdf(mode) {
   }
 }
 
+function fitPreviewIframeScale() {
+  const wrap = $("previewFrameWrap");
+  const frame = $("previewFrame");
+  if (!wrap || !frame) return;
+  const availW = Math.max(wrap.clientWidth - 24, 300);
+  const scale = Math.min(1, availW / 794);
+  frame.style.transform = `scale(${scale.toFixed(4)})`;
+  frame.style.marginBottom = `${Math.round((scale - 1) * 1123)}px`;
+}
+
 async function previewSettlementHtml() {
   const draft = collectDraft();
-  if (window.pywebview) {
-    try {
-      const r = await fetch("/api/pdf/preview-window", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draft),
-      });
-      const data = await r.json();
-      if (r.ok && data.ok) return;
-    } catch (err) {
-      console.error(err);
+  const useNativePopup = Boolean(window.pywebview);
+  try {
+    const res = await fetch(`/api/pdf/preview-doc?native=${useNativePopup ? "true" : "false"}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.html) throw new Error(data.detail || "미리보기 생성 실패");
+    state.lastPreviewUrl = `${window.location.origin}${data.url}`;
+    if (data.native_opened) {
+      setFooterNote("ok", "정산서 양식 미리보기 창을 열었습니다.");
+      return;
     }
-  }
-  const res = await fetch("/api/pdf/preview", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(draft),
-  });
-  const html = await res.text();
-  const win = window.open("", "_blank");
-  if (win) {
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
+    const frame = $("previewFrame");
+    frame.srcdoc = data.html;
+    $("previewModal").classList.remove("hidden");
+    requestAnimationFrame(fitPreviewIframeScale);
+  } catch (err) {
+    showErpAlert("미리보기 오류", err.message);
   }
 }
 
@@ -756,7 +842,7 @@ async function prepareApproval() {
 
   const form = new FormData();
   form.append("draft_json", JSON.stringify(draft));
-  form.append("output_dir", $("outputDir").value.trim());
+  form.append("output_dir", "");
   const expectedMode = state.evidenceFiles.length ? "bundle" : "settlement";
   const expectedSig = currentDraftSignature(draft, expectedMode);
   const canReusePdf =
@@ -767,7 +853,13 @@ async function prepareApproval() {
 
   try {
     const res = await fetch("/api/erp/prepare-approval", { method: "POST", body: form });
-    const data = await res.json();
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {
+      const txt = await res.text().catch(() => "");
+      throw new Error(txt || `서버 응답 오류 (HTTP ${res.status})`);
+    }
     if (!res.ok) throw new Error(data.detail || "결재상신 준비 실패");
     renderSteps(data.steps);
     if (data.pdf_saved_locally && data.pdf_path) {
@@ -786,8 +878,12 @@ async function prepareApproval() {
       setFooterNote("error", data.note || "결재상신 준비 확인 필요");
     }
   } catch (err) {
-    showErpAlert("결재상신 준비 중단", err.message);
-    setFooterNote("error", err.message);
+    const msg =
+      err && /Failed to fetch/i.test(String(err.message || ""))
+        ? "로컬 서버와 통신이 끊겼습니다(Failed to fetch). 첨부 파일이 잠겨 있지 않은지 확인하거나 앱을 다시 실행해 주세요."
+        : err.message;
+    showErpAlert("결재상신 준비 중단", msg);
+    setFooterNote("error", msg);
   } finally {
     state.busy = false;
     btn.disabled = false;
@@ -807,18 +903,14 @@ async function resetDraftFields() {
   $("projectName").value = "";
   $("result").value = "";
   $("descriptionOverride").value = "";
-  $("distanceKm").value = "0";
-  $("tollAmount").value = "0";
+  $("distanceKm").value = "";
+  $("tollAmount").value = "";
   $("tollDetail").value = "";
-  $("otherAmount").value = "0";
+  $("otherAmount").value = "";
   $("otherDetail").value = "";
-  $("specialAccommodationCost").value = "0";
+  $("specialAccommodationCost").value = "";
   document.querySelectorAll(".transit-mode").forEach((el) => (el.value = ""));
   document.querySelectorAll(".transit-amount").forEach((el) => (el.value = ""));
-  document.querySelectorAll(".later-time").forEach((el) => {
-    el.value = "";
-    el.classList.remove("field-error");
-  });
   $("departureTime").classList.remove("field-error");
   $("arrivalTime").classList.remove("field-error");
   updateTimeValidationHint();
@@ -979,10 +1071,9 @@ async function loadPreferences() {
   if (p.employee_type) $("employeeType").value = p.employee_type;
   if (p.account_class_mode) $("accountClassMode").value = p.account_class_mode;
   if (p.fuel_type) $("fuelType").value = p.fuel_type;
-  if (Number($("fuelUnitPrice").value || 0) === 0 && p.fuel_unit_price) {
-    $("fuelUnitPrice").value = p.fuel_unit_price;
+  if (parseMoneyInt($("fuelUnitPrice").value) === 0 && p.fuel_unit_price) {
+    $("fuelUnitPrice").value = formatMoneyValue(p.fuel_unit_price);
   }
-  if (!$("outputDir").value && p.output_dir) $("outputDir").value = p.output_dir;
   if (p.erp_site) {
     setErpSite(p.erp_site);
   }
@@ -1036,7 +1127,15 @@ function bindEvents() {
     el.addEventListener("blur", () => handleTime24Blur(el));
   });
 
-  document.querySelectorAll(".panel-body input, .panel-body select, .panel-body textarea").forEach((el) => {
+  document.querySelectorAll(".money-input").forEach((el) => {
+    el.addEventListener("input", () => handleMoneyInput(el));
+  });
+
+  document.querySelectorAll(".decimal-input").forEach((el) => {
+    el.addEventListener("input", () => handleDecimalInput(el));
+  });
+
+  document.querySelectorAll(".panel-body input, .panel-body select, .panel-body textarea, #settingsModal input, #settingsModal select").forEach((el) => {
     el.addEventListener("input", () => {
       if (!el.classList.contains("time-24")) el.classList.remove("field-error");
       setStep2Highlight(false);
@@ -1050,9 +1149,17 @@ function bindEvents() {
   });
 
   $("startDate").addEventListener("change", () => {
-    if (!$("endDate").value || $("endDate").value < $("startDate").value) {
+    if (
+      state.kind === "field_work" ||
+      !$("endDate").value ||
+      $("endDate").value < $("startDate").value
+    ) {
       $("endDate").value = $("startDate").value;
     }
+    scheduleCalculate();
+  });
+
+  $("endDate").addEventListener("change", () => {
     scheduleCalculate();
   });
 
@@ -1111,7 +1218,7 @@ function bindEvents() {
     await fetch("/api/open-folder", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: state.lastOutputPath || $("outputDir").value }),
+      body: JSON.stringify({ path: state.lastOutputPath || "" }),
     });
   });
   $("btnCopyOutputPath").addEventListener("click", async () => {
@@ -1157,6 +1264,51 @@ function bindEvents() {
     });
   });
   $("btnDeleteCred").addEventListener("click", deleteSavedCredentials);
+
+  // Advanced Settings Modal
+  if ($("btnAdvancedSettings")) {
+    $("btnAdvancedSettings").addEventListener("click", () => $("settingsModal").classList.remove("hidden"));
+  }
+  [$("btnCloseSettingsModal"), $("btnDoneSettingsModal")].forEach((b) => {
+    if (b) b.addEventListener("click", () => $("settingsModal").classList.add("hidden"));
+  });
+  if ($("settingsModal")) {
+    $("settingsModal").addEventListener("click", (e) => {
+      if (e.target === $("settingsModal")) $("settingsModal").classList.add("hidden");
+    });
+  }
+
+  // In-app A4 Preview Modal
+  if ($("btnClosePreviewModal")) {
+    $("btnClosePreviewModal").addEventListener("click", () => $("previewModal").classList.add("hidden"));
+  }
+  if ($("previewModal")) {
+    $("previewModal").addEventListener("click", (e) => {
+      if (e.target === $("previewModal")) $("previewModal").classList.add("hidden");
+    });
+  }
+  if ($("btnOpenPreviewExternal")) {
+    $("btnOpenPreviewExternal").addEventListener("click", async () => {
+      if (!state.lastPreviewUrl) return;
+      await fetch("/api/app/open-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: state.lastPreviewUrl }),
+      });
+    });
+  }
+  window.addEventListener("resize", () => {
+    if ($("previewModal") && !$("previewModal").classList.contains("hidden")) {
+      fitPreviewIframeScale();
+    }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      ["previewModal", "settingsModal", "credModal"].forEach((id) => {
+        $(id)?.classList.add("hidden");
+      });
+    }
+  });
 }
 
 async function init() {

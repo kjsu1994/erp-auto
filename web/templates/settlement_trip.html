@@ -9,16 +9,22 @@
     body {
       font-family: "Malgun Gothic", "맑은 고딕", sans-serif;
       color: #000;
+      background: #fff;
       margin: 0;
       padding: 0;
-      font-size: 10.5pt;
+      font-size: 11pt;
+    }
+    @media screen {
+      body {
+        padding: 24px 28px;
+      }
     }
     .title {
       text-align: center;
-      font-size: 20pt;
+      font-size: 25pt;
       font-weight: 700;
-      letter-spacing: 6px;
-      margin: 8px 0 20px;
+      margin: 6px 0 22px;
+      line-height: 1.3;
     }
     table {
       width: 100%;
@@ -26,18 +32,18 @@
       table-layout: fixed;
     }
     th, td {
-      border: 1px solid #222;
+      border: 1px solid #000;
       padding: 6.5px 10px;
+      height: 35px;
       vertical-align: middle;
       word-break: keep-all;
       overflow-wrap: break-word;
     }
     th {
-      background: #f5f5f5;
-      font-weight: 600;
+      background: #fff;
+      font-weight: 700;
       text-align: center;
-      white-space: nowrap;
-      letter-spacing: 1px;
+      white-space: pre;
     }
     .money {
       text-align: right;
@@ -45,24 +51,19 @@
       padding-right: 12px;
     }
     .center { text-align: center; }
+    .bold { font-weight: 700; }
     .result-cell {
-      height: 150px;
-      vertical-align: top;
+      height: 154px;
+      vertical-align: middle;
       white-space: pre-wrap;
       line-height: 1.5;
       padding: 10px 12px;
     }
-    .sum-row th, .sum-row td {
-      font-weight: 700;
-      background: #fafafa;
-      border-top: 2px solid #222;
+    .payable-table {
+      margin-top: 22px;
     }
-    .meta-footer {
-      margin-top: 16px;
-      font-size: 9pt;
-      color: #444;
-      display: flex;
-      justify-content: space-between;
+    .payable-table td.money {
+      font-weight: 700;
     }
   </style>
 </head>
@@ -70,93 +71,106 @@
   <div class="title">출장정산서</div>
   <table>
     <colgroup>
-      <col style="width: 21%">
-      <col style="width: 29%">
-      <col style="width: 15%">
-      <col style="width: 35%">
+      <col style="width: 22%">
+      <col style="width: 28%">
+      <col style="width: 22%">
+      <col style="width: 28%">
     </colgroup>
     <tr>
       <th>출 장 기 간</th>
       <td class="center">{{ calc.period_text }}</td>
-      <th>출 장 지</th>
+      <th>출      장      지</th>
       <td class="center">{{ draft.destination }}</td>
     </tr>
     <tr>
-      <th>프 로 젝 트 명</th>
+      <th>프  로  젝  트  명</th>
       <td colspan="3">{{ draft.project_name }}</td>
     </tr>
     <tr>
-      <th>프로젝트코드</th>
+      <th>프 로 젝 트 코 드</th>
       <td colspan="3">{{ draft.project_code }}</td>
     </tr>
     <tr>
       <th>출 발 시 간</th>
       <td class="center">{{ departure_str }}</td>
-      <th>도착시간</th>
+      <th>도 착 시 간</th>
       <td class="center">{{ arrival_str }}</td>
     </tr>
     <tr>
-      <th>출 장 결 과</th>
+      <th>출   장   결   과</th>
       <td colspan="3" class="result-cell">{{ draft.result }}</td>
     </tr>
     <tr>
-      <th>유 류 대</th>
+      <th>유    류    대</th>
       <td class="money">{{ fmt_money(calc.fuel_cost) }}</td>
-      <th>내 역</th>
+      <th>내      역</th>
       <td>{{ calc.fuel_detail }}</td>
     </tr>
     <tr>
-      <th>교 통 비</th>
+      <th>교    통    비</th>
       <td class="money">{{ fmt_money(calc.transit_cost) }}</td>
-      <th>내 역</th>
+      <th>내      역</th>
       <td>{{ calc.transit_detail }}</td>
     </tr>
     <tr>
-      <th>식 대</th>
+      <th>식           대</th>
       <td class="money">{{ fmt_money(calc.meal_cost) }}</td>
-      <th>내 역</th>
+      <th>내      역</th>
       <td>{{ calc.meal_detail }}</td>
     </tr>
     <tr>
-      <th>통 행 료</th>
+      <th>통    행    료</th>
       <td class="money">{{ fmt_money(calc.toll_cost) }}</td>
-      <th>내 역</th>
+      <th>내      역</th>
       <td>{{ calc.toll_detail }}</td>
     </tr>
     <tr>
-      <th>숙 박 비</th>
+      <th>숙    박    비</th>
       <td class="money">{{ fmt_money(calc.accommodation_cost) }}</td>
-      <th>내 역</th>
+      <th>내      역</th>
       <td>{{ calc.accommodation_detail }}</td>
     </tr>
     <tr>
-      <th>활 동 비</th>
+      <th>활    동    비</th>
       <td class="money">{{ fmt_money(calc.activity_cost) }}</td>
-      <th>내 역</th>
+      <th>내      역</th>
       <td>{{ calc.activity_detail }}</td>
     </tr>
     <tr>
       <th>차량감가상각비</th>
       <td class="money">{{ fmt_money(calc.depreciation_cost) }}</td>
-      <th>내 역</th>
+      <th>내      역</th>
       <td>{{ calc.depreciation_detail }}</td>
     </tr>
     <tr>
-      <th>기 타</th>
+      <th>기           타</th>
       <td class="money">{{ fmt_money(calc.other_cost) }}</td>
-      <th>내 역</th>
+      <th>내      역</th>
       <td>{{ calc.other_detail }}</td>
     </tr>
-    <tr class="sum-row">
-      <th>합 계</th>
-      <td class="money">{{ "{:,}".format(calc.total_amount) }}</td>
-      <th>일 금</th>
-      <td class="center">{{ calc.total_text }}</td>
+    <tr>
+      <th>합           계</th>
+      <td class="money">{{ fmt_money(calc.total_amount) }}</td>
+      <th>일      금</th>
+      <td class="center bold">{{ calc.total_text }}</td>
     </tr>
   </table>
-  <div class="meta-footer">
-    <span>작성자: {{ draft.employee_name }} ({{ draft.department_name }})</span>
-    <span>미지급비용(개인카드): {{ "{:,}".format(calc.personal_card_credit) }}원 / 미지급비용(식대외): {{ "{:,}".format(calc.other_credit) }}원</span>
-  </div>
+
+  <table class="payable-table">
+    <colgroup>
+      <col style="width: 22%">
+      <col style="width: 28%">
+      <col style="width: 22%">
+      <col style="width: 28%">
+    </colgroup>
+    <tr>
+      <th colspan="3">미지급비용_출장외개인카드</th>
+      <td class="money">{{ fmt_money(calc.personal_card_credit) }}</td>
+    </tr>
+    <tr>
+      <th colspan="3">미지급비용_출장외근및식대외</th>
+      <td class="money">{{ fmt_money(calc.other_credit) }}</td>
+    </tr>
+  </table>
 </body>
 </html>

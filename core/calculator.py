@@ -104,10 +104,18 @@ def calculate_settlement(
 
     if draft.kind == "field_work":
         # 외근 식대: 일반 직원, 1~5일차 각 출발시간 13:00 미만 시 지급
+        # 자정 넘어 다음날 새벽(07:00 이전) 도착한 연장 외근은 출발일 1일분만 판단
         fw_meal = int(cfg["fieldwork_meal"])
         if not is_fixed_meal:
+            overnight_return = (
+                days == 2
+                and draft.arrival_time is not None
+                and draft.arrival_time < time(7, 0)
+                and not any(t is not None for t in draft.later_departure_times)
+            )
+            effective_days = 1 if overnight_return else min(days, 5)
             day_times: list[time | None] = [draft.departure_time]
-            for idx in range(1, min(days, 5)):
+            for idx in range(1, effective_days):
                 t = draft.later_departure_times[idx - 1] if (idx - 1) < len(draft.later_departure_times) else None
                 day_times.append(t)
             eligible_days = sum(1 for t in day_times if t is None or t < time(13, 0))

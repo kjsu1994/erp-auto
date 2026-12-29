@@ -127,3 +127,49 @@ def test_import_existing_trip_xlsm_if_present():
     assert draft.project_code == "PPP"
     assert calc.activity_cost == 30000
     assert calc.total_amount == 30000
+
+
+def test_business_trip_activity_time_rules():
+    base = dict(
+        kind="business_trip",
+        erp_site="pms",
+        employee_name="김진수",
+        department_name="위성사업",
+        start_date=date(2026, 12, 24),
+        end_date=date(2026, 12, 24),
+        project_code="CKS-26-002",
+    )
+    # 1) 출발 >= 12:00 -> 점심식대 12,000원 제외 (18,000원)
+    c_noon = calculate_settlement(SettlementDraft(**base, departure_time=time(12, 0), arrival_time=time(18, 0)))
+    assert c_noon.activity_cost == 18000
+    assert "첫날 점심제외" in c_noon.activity_detail
+
+    c_before_noon = calculate_settlement(SettlementDraft(**base, departure_time=time(11, 59), arrival_time=time(18, 0)))
+    assert c_before_noon.activity_cost == 30000
+    assert "첫날 점심제외" not in c_before_noon.activity_detail
+
+    # 2) 출발 <= 07:00 -> 이른출발 +5,000원
+    c_early = calculate_settlement(SettlementDraft(**base, departure_time=time(6, 30), arrival_time=time(18, 0)))
+    assert c_early.activity_cost == 35000
+    assert "이른출발" in c_early.activity_detail
+
+    c_early_edge = calculate_settlement(SettlementDraft(**base, departure_time=time(7, 0), arrival_time=time(18, 0)))
+    assert c_early_edge.activity_cost == 35000
+    assert "이른출발" in c_early_edge.activity_detail
+
+    c_not_early = calculate_settlement(SettlementDraft(**base, departure_time=time(7, 1), arrival_time=time(18, 0)))
+    assert c_not_early.activity_cost == 30000
+
+    # 3) 도착 < 07:00 (자정~새벽 06:59) -> 늦은도착 +5,000원
+    c_late = calculate_settlement(SettlementDraft(**base, departure_time=time(9, 0), arrival_time=time(1, 30)))
+    assert c_late.activity_cost == 35000
+    assert "늦은도착" in c_late.activity_detail
+
+    c_not_late = calculate_settlement(SettlementDraft(**base, departure_time=time(9, 0), arrival_time=time(7, 0)))
+    assert c_not_late.activity_cost == 30000
+
+    # 4) 점심제외(12:00) + 늦은도착(01:30) 동시 적용 -> 18,000 + 5,000 = 23,000원
+    c_combo = calculate_settlement(SettlementDraft(**base, departure_time=time(12, 0), arrival_time=time(1, 30)))
+    assert c_combo.activity_cost == 23000
+    assert "첫날 점심제외" in c_combo.activity_detail
+    assert "늦은도착" in c_combo.activity_detail

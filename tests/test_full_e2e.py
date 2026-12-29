@@ -326,6 +326,56 @@ def test_first_time_onboarding_sync_24h_time_and_recent_project_chips(tmp_path: 
             ui.click("#identitySyncBadge")
             ui.wait_for_function("() => document.getElementById('departmentName').value === '위성사업'", timeout=5000)
 
+            # 5) Decluttered UI: #outputDir and #fieldWorkMultiDayBox removed; money inputs empty + live comma
+            assert ui.locator("#outputDir").count() == 0
+            assert ui.locator("#fieldWorkMultiDayBox").count() == 0
+            ui.locator("details.accordion > summary").first.click()
+            assert ui.input_value("#tollAmount") == ""
+            assert ui.input_value("#otherAmount") == ""
+            assert ui.input_value("#fuelUnitPrice") == ""
+            assert ui.input_value("#distanceKm") == ""
+
+            ui.fill("#tollAmount", "62462")
+            assert ui.input_value("#tollAmount") == "62,462"
+            ui.fill("#distanceKm", "060")
+            assert ui.input_value("#distanceKm") == "60"
+            ui.wait_for_function("() => document.getElementById('sumTotal').textContent.includes('66,662')", timeout=5000)
+            assert ui.text_content("#extraCostBadge") == "62,462원"
+
+            # 6) Advanced settings modal (⚙)
+            ui.click("#btnAdvancedSettings")
+            ui.wait_for_selector("#settingsModal:not(.hidden)", timeout=3000)
+            assert ui.locator("#settingsModal #employeeType").count() == 1
+            assert ui.locator("#settingsModal #descriptionOverride").count() == 1
+            assert ui.locator("#settingsModal #chkClearExistingRows").count() == 1
+            assert ui.locator("#settingsModal #chkKeepStep2Pdf").count() == 1
+            ui.keyboard.press("Escape")
+            ui.wait_for_selector("#settingsModal", state="hidden", timeout=3000)
+
+            # 7) In-app A4 preview modal (#previewModal) renders settlement HTML cleanly (no black window)
+            ui.click("#btnPreviewPdf")
+            ui.wait_for_selector("#previewModal:not(.hidden)", timeout=5000)
+            ui.wait_for_function(
+                "() => (document.getElementById('previewFrame').getAttribute('srcdoc') || '').includes('외근정산서')",
+                timeout=5000,
+            )
+            iframe_text = ui.frame_locator("#previewFrame").locator("body").inner_text()
+            assert "외근정산서" in iframe_text
+            assert "62,462" in iframe_text
+            ui.keyboard.press("Escape")
+            ui.wait_for_selector("#previewModal", state="hidden", timeout=3000)
+
+            # 8) Business trip activity time rules reflected live in UI (12:00 dep + 01:30 arr -> 23,000원)
+            ui.click("#kindToggle button[data-value='business_trip']")
+            ui.fill("#tollAmount", "")
+            ui.fill("#distanceKm", "")
+            ui.fill("#departureTime", "12:00")
+            ui.fill("#arrivalTime", "01:30")
+            ui.locator("#arrivalTime").blur()
+            ui.wait_for_function("() => document.getElementById('sumTotal').textContent.includes('23,000')", timeout=5000)
+            assert "첫날 점심제외" in (ui.text_content("#breakdownGrid") or "")
+            assert "늦은도착" in (ui.text_content("#breakdownGrid") or "")
+
             browser.close()
     finally:
         browser_mgr.close()

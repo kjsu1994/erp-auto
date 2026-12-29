@@ -76,6 +76,7 @@ class ErpBrowserManager:
 
         # Native pywebview (WebView2) left UI window when launched via run.py desktop mode
         self._native_ui_window = None
+        self._preview_window = None
         self._native_work_area: tuple[int, int, int, int] | None = None
 
         self._side_by_side = False
@@ -89,25 +90,77 @@ class ErpBrowserManager:
         self._native_work_area = work_area
         self._side_by_side = work_area[2] >= 1360
 
+        def _on_main_closed() -> None:
+            pv = self._preview_window
+            self._preview_window = None
+            if pv is not None:
+                try:
+                    pv.destroy()
+                except Exception:
+                    pass
+
+        try:
+            window.events.closed += _on_main_closed
+        except Exception:
+            pass
+
     def detach_native_ui_window(self) -> None:
         self._native_ui_window = None
+        pv = self._preview_window
+        self._preview_window = None
+        if pv is not None:
+            try:
+                pv.destroy()
+            except Exception:
+                pass
 
-    def open_native_preview(self, html: str) -> bool:
+    def open_native_preview_url(self, url: str, title: str = "정산서 양식 미리보기") -> bool:
+        """
+        Open a full-size (~860x940) standalone native pywebview popup window pointing to a local HTTP URL.
+        Using url= (instead of html= / NavigateToString) avoids the WinForms WebView2 black-screen bug.
+        """
         if self._native_ui_window is None:
             return False
+        # Reuse existing preview popup if still open
+        if self._preview_window is not None:
+            try:
+                self._preview_window.load_url(url)
+                return True
+            except Exception:
+                self._preview_window = None
         try:
             import webview
 
-            webview.create_window(
-                "정산서 양식 미리보기",
-                html=html,
-                width=860,
-                height=920,
-                text_select=True,
+            work_area = self._native_work_area or get_primary_work_area()
+            avail_l, avail_t, avail_w, avail_h = work_area
+            pop_w = min(860, max(760, avail_w - 80))
+            pop_h = min(960, max(700, avail_h - 60))
+            pop_x = avail_l + max(20, (avail_w - pop_w) // 2)
+            pop_y = avail_t + max(20, (avail_h - pop_h) // 2)
+
+            win = webview.create_window(
+                title,
+                url=url,
+                width=pop_w,
+                height=pop_h,
+                x=pop_x,
+                y=pop_y,
+                resizable=True,
+                background_color="#ffffff",
             )
+            self._preview_window = win
+
+            def _on_closed() -> None:
+                if self._preview_window is win:
+                    self._preview_window = None
+
+            try:
+                win.events.closed += _on_closed
+            except Exception:
+                pass
             return True
-        except Exception:
-            logging.exception("Failed to open native WebView2 preview window")
+        except Exception as exc:
+            logging.warning("Native preview popup failed: %s", exc)
             return False
 
     def prompt_save_pdf_path(self, default_dir: Path, default_filename: str) -> tuple[bool, Path | None]:

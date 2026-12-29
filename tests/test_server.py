@@ -264,3 +264,42 @@ def test_bundle_pdf_writes_single_file_and_step2_default_leaves_zero_files(tmp_p
     )
     assert r_cancel.status_code == 200 and r_cancel.json()["cancelled"] is True
     assert r_cancel.json()["primary_path"] == ""
+
+
+def test_pdf_preview_doc_and_open_url_allowlist(monkeypatch):
+    import webbrowser
+
+    r = client.post(
+        "/api/pdf/preview-doc",
+        json={
+            "kind": "field_work",
+            "employee_name": "김진수",
+            "department_name": "위성사업",
+            "start_date": "2026-12-24",
+            "end_date": "2026-12-24",
+            "departure_time": "09:00",
+            "arrival_time": "18:00",
+            "project_code": "CKS-26-002",
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True
+    assert body["token"]
+    assert body["url"].startswith("/api/pdf/preview-doc/")
+    assert "외근정산서" in body["html"]
+
+    r_doc = client.get(body["url"])
+    assert r_doc.status_code == 200
+    assert "text/html" in r_doc.headers.get("content-type", "")
+    assert "외근정산서" in r_doc.text
+
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", lambda u: opened.append(u) or True)
+    local_preview_url = f"http://127.0.0.1:8765{body['url']}"
+    r_open_ok = client.post("/api/app/open-url", json={"url": local_preview_url})
+    assert r_open_ok.status_code == 200
+    assert opened == [local_preview_url]
+
+    r_open_bad = client.post("/api/app/open-url", json={"url": "http://127.0.0.1:8765/api/credentials"})
+    assert r_open_bad.status_code == 400
