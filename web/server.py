@@ -33,7 +33,7 @@ from core.preferences import (
     resolve_output_dir_with_fallback,
     save_preferences,
 )
-from erp.approval_workflow import save_and_prepare_approval
+from erp.approval_workflow import TEMP_AUTO_PDF_DIR, save_and_prepare_approval
 from erp.browser_manager import ErpBrowserManager
 from erp.voucher_filler import fill_voucher_in_context, inspect_context, save_probe_report
 
@@ -176,6 +176,7 @@ async def api_pdf_generate(
     draft_json: str = Form(...),
     mode: str = Form("settlement"),
     output_dir: str = Form(""),
+    prompt_save: bool = Form(False),
     files: list[UploadFile] = File(default=[]),
 ) -> dict[str, Any]:
     try:
@@ -198,35 +199,66 @@ async def api_pdf_generate(
         target_dir, fallback_notice = resolve_output_dir_with_fallback(output_dir.strip() or prefs["output_dir"])
         html = render_settlement_html(draft, calc)
         settlement_pdf = browser_mgr.render_pdf_bytes(html)
-        try:
-            settlement_path, bundle_path = build_output_paths(draft, target_dir)
-            settlement_path.write_bytes(settlement_pdf)
-        except OSError as write_exc:
-            logging.warning("Primary PDF write failed at %s: %s — retrying fallback dir", target_dir, write_exc)
-            fb_dir, _ = resolve_output_dir_with_fallback(str(Path.home() / "Downloads"))
-            settlement_path, bundle_path = build_output_paths(draft, fb_dir)
-            settlement_path.write_bytes(settlement_pdf)
-            fallback_notice = f"기본 폴더({target_dir}) 쓰기 실패로 {fb_dir}에 저장했습니다."
 
-        result_path = settlement_path
         attached_count = 0
         if mode == "bundle":
             attachments: list[tuple[str, bytes]] = []
             for upload in files:
                 if upload.filename:
                     attachments.append((upload.filename, await upload.read()))
-            merged = merge_pdfs(settlement_pdf, attachments)
-            bundle_path.write_bytes(merged)
-            result_path = bundle_path
+            pdf_bytes = merge_pdfs(settlement_pdf, attachments)
             attached_count = len(attachments)
+        else:
+            pdf_bytes = settlement_pdf
 
+        settlement_path, bundle_path = build_output_paths(draft, target_dir)
+        default_path = bundle_path if mode == "bundle" else settlement_path
+
+        dialog_shown = False
+        result_path: Path | None = None
+        if prompt_save:
+            dialog_shown, chosen = browser_mgr.prompt_save_pdf_path(target_dir, default_path.name)
+            if dialog_shown:
+                if chosen is None:
+                    return {
+                        "ok": True,
+                        "cancelled": True,
+                        "mode": mode,
+                        "settlement_path": "",
+                        "bundle_path": "",
+                        "primary_path": "",
+                        "output_dir": "",
+                        "fallback_notice": "",
+                        "attached_count": attached_count,
+                        "total_amount": calc.total_amount,
+                    }
+                chosen.parent.mkdir(parents=True, exist_ok=True)
+                chosen.write_bytes(pdf_bytes)
+                result_path = chosen
+                fallback_notice = ""
+                save_preferences({"output_dir": str(chosen.parent)})
+
+        if not dialog_shown:
+            try:
+                result_path = default_path
+                result_path.write_bytes(pdf_bytes)
+            except OSError as write_exc:
+                logging.warning("Primary PDF write failed at %s: %s — retrying fallback dir", target_dir, write_exc)
+                fb_dir, _ = resolve_output_dir_with_fallback(str(Path.home() / "Downloads"))
+                settlement_path, bundle_path = build_output_paths(draft, fb_dir)
+                result_path = bundle_path if mode == "bundle" else settlement_path
+                result_path.write_bytes(pdf_bytes)
+                fallback_notice = f"기본 폴더({target_dir}) 쓰기 실패로 {fb_dir}에 저장했습니다."
+
+        assert result_path is not None
         return {
             "ok": True,
+            "cancelled": False,
             "mode": mode,
-            "settlement_path": str(settlement_path),
-            "bundle_path": str(bundle_path) if mode == "bundle" else "",
+            "settlement_path": str(result_path) if mode == "settlement" else "",
+            "bundle_path": str(result_path) if mode == "bundle" else "",
             "primary_path": str(result_path),
-            "output_dir": str(settlement_path.parent),
+            "output_dir": str(result_path.parent),
             "fallback_notice": fallback_notice,
             "attached_count": attached_count,
             "total_amount": calc.total_amount,
@@ -311,49 +343,62 @@ async def api_erp_prepare_approval(
     draft_json: str = Form(...),
     output_dir: str = Form(""),
     existing_pdf_path: str = Form(""),
+    keep_pdf_in_output_dir: bool = Form(False),
     files: list[UploadFile] = File(default=[]),
 ) -> dict[str, Any]:
     """
     Step 2: Ensure PDF (merged bundle if evidence files attached, else settlement PDF) exists,
     then Save voucher -> verify slip_no -> open 결재상신 -> attach PDF -> STOP before final 결재 상신!
+    By default (keep_pdf_in_output_dir=False), auto-generated attachment PDFs are created in %TEMP%
+    and deleted immediately after upload so the user's output folder stays completely clean.
     """
+    ephemeral_pdf: Path | None = None
     try:
         draft = SettlementDraft.model_validate_json(draft_json)
         calc = calculate_settlement(draft)
 
         pdf_to_attach: Path | None = None
+        pdf_saved_locally = False
         if existing_pdf_path.strip():
             cand = Path(existing_pdf_path.strip())
             if cand.is_file():
                 pdf_to_attach = cand
+                pdf_saved_locally = True
 
         generated_notice = ""
         if pdf_to_attach is None:
-            prefs = load_preferences()
-            target_dir, fallback_notice = resolve_output_dir_with_fallback(output_dir.strip() or prefs["output_dir"])
             html = render_settlement_html(draft, calc)
             settlement_pdf = browser_mgr.render_pdf_bytes(html)
-            try:
-                settlement_path, bundle_path = build_output_paths(draft, target_dir)
-                settlement_path.write_bytes(settlement_pdf)
-            except OSError as write_exc:
-                logging.warning("Approval PDF write failed at %s: %s — retrying fallback", target_dir, write_exc)
-                fb_dir, _ = resolve_output_dir_with_fallback(str(Path.home() / "Downloads"))
-                settlement_path, bundle_path = build_output_paths(draft, fb_dir)
-                settlement_path.write_bytes(settlement_pdf)
-                fallback_notice = f"기본 폴더 쓰기 실패로 {fb_dir}에 저장했습니다."
-
             attachments: list[tuple[str, bytes]] = []
             for upload in files:
                 if upload.filename:
                     attachments.append((upload.filename, await upload.read()))
-            if attachments:
-                merged = merge_pdfs(settlement_pdf, attachments)
-                bundle_path.write_bytes(merged)
-                pdf_to_attach = bundle_path
+            is_bundle = bool(attachments)
+            pdf_bytes = merge_pdfs(settlement_pdf, attachments) if is_bundle else settlement_pdf
+
+            if keep_pdf_in_output_dir:
+                prefs = load_preferences()
+                target_dir, fallback_notice = resolve_output_dir_with_fallback(output_dir.strip() or prefs["output_dir"])
+                try:
+                    settlement_path, bundle_path = build_output_paths(draft, target_dir)
+                    pdf_to_attach = bundle_path if is_bundle else settlement_path
+                    pdf_to_attach.write_bytes(pdf_bytes)
+                except OSError as write_exc:
+                    logging.warning("Approval PDF write failed at %s: %s — retrying fallback", target_dir, write_exc)
+                    fb_dir, _ = resolve_output_dir_with_fallback(str(Path.home() / "Downloads"))
+                    settlement_path, bundle_path = build_output_paths(draft, fb_dir)
+                    pdf_to_attach = bundle_path if is_bundle else settlement_path
+                    pdf_to_attach.write_bytes(pdf_bytes)
+                    fallback_notice = f"기본 폴더 쓰기 실패로 {fb_dir}에 저장했습니다."
+                generated_notice = fallback_notice
+                pdf_saved_locally = True
             else:
-                pdf_to_attach = settlement_path
-            generated_notice = fallback_notice
+                TEMP_AUTO_PDF_DIR.mkdir(parents=True, exist_ok=True)
+                settlement_path, bundle_path = build_output_paths(draft, TEMP_AUTO_PDF_DIR)
+                pdf_to_attach = bundle_path if is_bundle else settlement_path
+                pdf_to_attach.write_bytes(pdf_bytes)
+                ephemeral_pdf = pdf_to_attach
+                pdf_saved_locally = False
 
         result = browser_mgr.execute(
             lambda: save_and_prepare_approval(browser_mgr.get_context_unlocked(), pdf_to_attach)
@@ -374,7 +419,16 @@ async def api_erp_prepare_approval(
                 }
             )
         result["fallback_notice"] = generated_notice
+        result["pdf_saved_locally"] = pdf_saved_locally
+        if not pdf_saved_locally:
+            result["pdf_path"] = ""
         return result
     except Exception as exc:
         logging.exception("Prepare approval workflow failed")
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        if ephemeral_pdf is not None:
+            try:
+                ephemeral_pdf.unlink(missing_ok=True)
+            except Exception:
+                pass

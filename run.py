@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from core.credentials import load_credentials
 from core.paths import get_resource_root
 from core.preferences import get_app_data_dir, load_preferences
+from erp.approval_workflow import cleanup_ephemeral_temp_dirs
 from erp.browser_manager import compute_side_by_side_bounds, get_primary_work_area
 
 
@@ -95,6 +96,7 @@ def _run_edge_fallback(server, browser_mgr, ui_url: str, site: str) -> None:
                     browser_mgr.close()
                 except Exception:
                     logging.exception("Error during browser_mgr.close()")
+                cleanup_ephemeral_temp_dirs()
                 server.should_exit = True
                 _start_shutdown_watchdog(6.0)
                 break
@@ -224,6 +226,7 @@ def main() -> None:
             browser_mgr.close()
         except Exception:
             logging.exception("Error during browser_mgr.close()")
+        cleanup_ephemeral_temp_dirs()
         server.should_exit = True
         srv_thread.join(timeout=4.0)
 

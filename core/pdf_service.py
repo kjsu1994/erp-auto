@@ -33,14 +33,21 @@ def format_money(val: int) -> str:
     return "-" if val == 0 else f"{val:,}"
 
 
-def build_pdf_base_name(draft: SettlementDraft) -> str:
-    kind_kr = "출장정산서" if draft.kind == "business_trip" else "외근정산서"
-    date_part = (
+def _date_part_for_filename(draft: SettlementDraft) -> str:
+    return (
         f"{draft.start_date:%Y-%m-%d}"
         if draft.start_date == draft.end_date
         else f"{draft.start_date:%Y-%m-%d}~{draft.end_date:%Y-%m-%d}"
     )
-    return sanitize_filename(f"{kind_kr}_{date_part}")
+
+
+def build_pdf_base_name(draft: SettlementDraft) -> str:
+    kind_kr = "출장정산서" if draft.kind == "business_trip" else "외근정산서"
+    return sanitize_filename(f"{kind_kr}_{_date_part_for_filename(draft)}")
+
+
+def build_bundle_base_name(draft: SettlementDraft) -> str:
+    return sanitize_filename(f"필수첨부자료_{_date_part_for_filename(draft)}")
 
 
 def render_settlement_html(draft: SettlementDraft, calc: SettlementCalculation) -> str:
@@ -119,19 +126,21 @@ def merge_pdfs(
     return out.getvalue()
 
 
+def _unique_pdf_path(out_dir: Path, base_name: str) -> Path:
+    candidate = out_dir / f"{base_name}.pdf"
+    counter = 2
+    while candidate.exists():
+        candidate = out_dir / f"{base_name}_{counter}.pdf"
+        counter += 1
+    return candidate
+
+
 def build_output_paths(
     draft: SettlementDraft,
     output_dir: str | Path,
 ) -> tuple[Path, Path]:
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    base_name = build_pdf_base_name(draft)
-    settlement_path = out_dir / f"{base_name}.pdf"
-    bundle_path = out_dir / f"{base_name}_증빙통합.pdf"
-
-    counter = 2
-    while settlement_path.exists() or bundle_path.exists():
-        settlement_path = out_dir / f"{base_name}_{counter}.pdf"
-        bundle_path = out_dir / f"{base_name}_{counter}_증빙통합.pdf"
-        counter += 1
+    settlement_path = _unique_pdf_path(out_dir, build_pdf_base_name(draft))
+    bundle_path = _unique_pdf_path(out_dir, build_bundle_base_name(draft))
     return settlement_path, bundle_path

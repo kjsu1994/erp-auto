@@ -15,12 +15,12 @@ def test_pdf_output_filenames(tmp_path):
     fw = SettlementDraft(kind="field_work", start_date=date(2026, 12, 17), end_date=date(2026, 12, 17))
     s_path, b_path = build_output_paths(fw, tmp_path)
     assert s_path.name == "외근정산서_2026-12-17.pdf"
-    assert b_path.name == "외근정산서_2026-12-17_증빙통합.pdf"
+    assert b_path.name == "필수첨부자료_2026-12-17.pdf"
 
     tr = SettlementDraft(kind="business_trip", start_date=date(2026, 12, 10), end_date=date(2026, 12, 10))
     ts_path, tb_path = build_output_paths(tr, tmp_path)
     assert ts_path.name == "출장정산서_2026-12-10.pdf"
-    assert tb_path.name == "출장정산서_2026-12-10_증빙통합.pdf"
+    assert tb_path.name == "필수첨부자료_2026-12-10.pdf"
 
 
 def test_generate_fieldwork_pdf_and_merge_bundle():
@@ -81,11 +81,22 @@ def test_unwritable_output_dir_falls_back_gracefully(monkeypatch, tmp_path):
             return False
         return real_writable(path)
 
-    monkeypatch.setattr(preferences, "get_app_root_dir", lambda: blocked_dir)
-    monkeypatch.setattr(preferences, "_is_ephemeral_temp_dir", lambda _p: False)
+    monkeypatch.setattr(preferences, "get_browser_download_dir", lambda: blocked_dir)
     monkeypatch.setattr(preferences, "_is_dir_writable", fake_writable)
     monkeypatch.setattr(preferences, "_fallback_writable_dirs", lambda: [(fallback_dir, "다운로드 폴더")])
 
-    resolved, notice = preferences.resolve_output_dir_with_fallback(".")
+    resolved, notice = preferences.resolve_output_dir_with_fallback("")
     assert resolved == fallback_dir
     assert "다운로드 폴더" in notice
+
+
+def test_default_output_dir_uses_browser_download_dir(monkeypatch, tmp_path):
+    from core import preferences
+
+    browser_dl = tmp_path / "EdgeDownloads"
+    browser_dl.mkdir()
+    monkeypatch.setattr(preferences, "get_browser_download_dir", lambda: browser_dl)
+
+    resolved, notice = preferences.resolve_output_dir_with_fallback("")
+    assert resolved == browser_dl
+    assert notice == ""

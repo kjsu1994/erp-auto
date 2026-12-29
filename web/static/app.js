@@ -470,6 +470,7 @@ async function exportPdf(mode) {
   form.append("draft_json", JSON.stringify(draft));
   form.append("mode", mode);
   form.append("output_dir", $("outputDir").value.trim());
+  form.append("prompt_save", window.pywebview ? "true" : "false");
   if (mode === "bundle") {
     state.evidenceFiles.forEach((f) => form.append("files", f, f.name));
   }
@@ -478,6 +479,10 @@ async function exportPdf(mode) {
     const res = await fetch("/api/pdf/generate", { method: "POST", body: form });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "PDF 생성 실패");
+    if (data.cancelled) {
+      setFooterNote("", "PDF 저장을 취소했습니다.");
+      return;
+    }
     state.lastOutputPath = data.primary_path;
     state.lastPdfSignature = currentDraftSignature(draft, mode);
     $("btnOpenOutputFolder").classList.remove("hidden");
@@ -756,6 +761,7 @@ async function prepareApproval() {
   const canReusePdf =
     Boolean(state.lastOutputPath) && state.lastPdfSignature === expectedSig;
   form.append("existing_pdf_path", canReusePdf ? state.lastOutputPath : "");
+  form.append("keep_pdf_in_output_dir", $("chkKeepStep2Pdf")?.checked ? "true" : "false");
   state.evidenceFiles.forEach((f) => form.append("files", f, f.name));
 
   try {
@@ -763,7 +769,7 @@ async function prepareApproval() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "결재상신 준비 실패");
     renderSteps(data.steps);
-    if (data.pdf_path) {
+    if (data.pdf_saved_locally && data.pdf_path) {
       state.lastOutputPath = data.pdf_path;
       state.lastPdfSignature = expectedSig;
       $("btnOpenOutputFolder").classList.remove("hidden");

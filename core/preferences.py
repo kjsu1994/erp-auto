@@ -45,33 +45,70 @@ def _fallback_writable_dirs() -> list[tuple[Path, str]]:
     ]
 
 
+def get_browser_download_dir() -> Path:
+    """
+    Resolve the user's configured browser download folder:
+      1) Microsoft Edge's configured download.default_directory (edge://settings/downloads)
+      2) Windows Shell Folder 'Downloads' ({374DE290-123F-4565-9164-39C4925E467B})
+      3) Path.home() / 'Downloads'
+    """
+    try:
+        edge_prefs = (
+            Path(os.environ.get("LOCALAPPDATA") or Path.home())
+            / "Microsoft"
+            / "Edge"
+            / "User Data"
+            / "Default"
+            / "Preferences"
+        )
+        if edge_prefs.is_file():
+            data = json.loads(edge_prefs.read_text(encoding="utf-8"))
+            custom = str((data.get("download") or {}).get("default_directory") or "").strip()
+            if custom:
+                return Path(custom)
+    except Exception:
+        pass
+
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders",
+        ) as key:
+            win_dl = str(winreg.QueryValueEx(key, "{374DE290-123F-4565-9164-39C4925E467B}")[0] or "").strip()
+            if win_dl:
+                return Path(win_dl)
+    except Exception:
+        pass
+
+    return Path.home() / "Downloads"
+
+
 def get_default_output_dir() -> Path:
-    app_dir = get_app_root_dir()
-    if not _is_ephemeral_temp_dir(app_dir) and _is_dir_writable(app_dir):
-        return app_dir
+    preferred = get_browser_download_dir()
+    if _is_dir_writable(preferred):
+        return preferred
     for candidate, _label in _fallback_writable_dirs():
         if _is_dir_writable(candidate):
             return candidate
-    return app_dir
+    return get_app_root_dir()
 
 
 def resolve_output_dir_with_fallback(raw: str | None) -> tuple[Path, str]:
     """
     Resolve target PDF output folder and verify actual write permission.
-    If the preferred folder (e.g. exe folder on a read-only share or ZIP temp folder)
-    is not writable, automatically fall back to Downloads -> Documents -> AppData\\pdfs.
+    Default (empty or '.') uses the browser's configured download directory
+    (Edge download.default_directory -> Windows Downloads).
+    If not writable, falls back to Downloads -> Documents -> AppData\\pdfs.
     Returns (resolved_dir, fallback_reason_or_empty).
     """
     text = str(raw or "").strip()
     if not text or text == "." or "pytest-of-" in text.lower():
-        preferred = get_app_root_dir()
-        if not _is_ephemeral_temp_dir(preferred) and _is_dir_writable(preferred):
+        preferred = get_browser_download_dir()
+        if _is_dir_writable(preferred):
             return preferred, ""
-        reason_prefix = (
-            "임시 압축 폴더에서 실행되어"
-            if _is_ephemeral_temp_dir(preferred)
-            else f"실행 폴더({preferred})에 쓰기 권한이 없어"
-        )
+        reason_prefix = f"기본 다운로드 폴더({preferred})에 쓰기 권한이 없어"
         for candidate, label in _fallback_writable_dirs():
             if _is_dir_writable(candidate):
                 return candidate, f"{reason_prefix} {label}({candidate})에 저장했습니다."
@@ -106,7 +143,7 @@ DEFAULT_PREFS: dict[str, Any] = {
     "account_class_mode": "auto",
     "fuel_type": "휘발유·경유",
     "fuel_unit_price": 0,
-    "output_dir": ".",
+    "output_dir": "",
     "recent_projects": [],
 }
 
@@ -121,8 +158,13 @@ def load_preferences() -> dict[str, Any]:
         except Exception:
             pass
     out_dir = str(data.get("output_dir") or "").strip()
-    if not out_dir or "pytest-of-" in out_dir.lower():
-        data["output_dir"] = "."
+    if (
+        not out_dir
+        or out_dir == "."
+        or "pytest-of-" in out_dir.lower()
+        or _is_ephemeral_temp_dir(Path(out_dir))
+    ):
+        data["output_dir"] = ""
     recents = data.get("recent_projects")
     if isinstance(recents, list):
         data["recent_projects"] = recents[:MAX_RECENT_PROJECTS]

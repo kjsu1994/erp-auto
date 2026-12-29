@@ -1,4 +1,8 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param(
+    [string]$Version = ""
+)
+
+$ErrorActionPreference = 'Stop'
 
 $RepoDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $VenvDir = Join-Path $env:LOCALAPPDATA 'IMTPlus\erp_auto_venv'
@@ -6,6 +10,30 @@ $PyExe   = Join-Path $VenvDir 'Scripts\python.exe'
 $PipExe  = Join-Path $VenvDir 'Scripts\pip.exe'
 $WorkDir = Join-Path $env:LOCALAPPDATA 'IMTPlus\erp_auto_pyinstaller_work'
 $DistDir = Join-Path $RepoDir 'dist'
+
+function Resolve-ReleaseVersion([string]$Override) {
+    $raw = if ($Override) { $Override.Trim() } else { '' }
+    if (-not $raw) {
+        try {
+            Push-Location $RepoDir
+            $ghTag = (& gh release list --limit 1 --json tagName -q '.[0].tagName' 2>$null | Select-Object -First 1)
+            if ($ghTag) { $raw = $ghTag.Trim() }
+        } catch {} finally { Pop-Location }
+    }
+    if (-not $raw) {
+        try {
+            Push-Location $RepoDir
+            $gitTag = (& git describe --tags --abbrev=0 2>$null | Select-Object -First 1)
+            if ($gitTag) { $raw = $gitTag.Trim() }
+        } catch {} finally { Pop-Location }
+    }
+    if (-not $raw) { $raw = '1.4.0' }
+    return ($raw -replace '^[vV]', '')
+}
+
+$CleanVer = Resolve-ReleaseVersion $Version
+$OutputExeName = "정산자동화(외근,출장)_LTS${CleanVer}.exe"
+Write-Host "[0/4] Target EXE filename: $OutputExeName"
 
 if (-not (Test-Path $PyExe)) {
     Write-Host '[1/4] Creating Python virtual environment...'
@@ -40,7 +68,7 @@ try {
             --onefile `
             --noconsole `
             --icon "$RepoDir\web\static\logo.ico" `
-            --name "출장외근정산자동화" `
+            --name "imt_erp_settlement" `
             --distpath "$LocalOut" `
             --workpath "$WorkDir\build" `
             --specpath "$WorkDir" `
@@ -77,8 +105,11 @@ try {
     Pop-Location
 }
 
-$ExePath = Join-Path $DistDir '출장외근정산자동화.exe'
-Copy-Item -LiteralPath (Join-Path $LocalOut '출장외근정산자동화.exe') -Destination $ExePath -Force
+# Remove older EXE builds in dist\ so only the latest LTS versioned EXE remains
+Get-ChildItem -Path $DistDir -Filter '*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+$ExePath = Join-Path $DistDir $OutputExeName
+Copy-Item -LiteralPath (Join-Path $LocalOut 'imt_erp_settlement.exe') -Destination $ExePath -Force
+
 Write-Host "[4/4] Verifying built executable: $ExePath"
 $proc = Start-Process -FilePath $ExePath -ArgumentList '--check' -Wait -PassThru
 if ($proc.ExitCode -ne 0) {

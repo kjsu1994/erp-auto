@@ -4,6 +4,7 @@ import base64
 import ctypes
 from ctypes import wintypes
 import logging
+from pathlib import Path
 import queue
 import threading
 import time
@@ -108,6 +109,38 @@ class ErpBrowserManager:
         except Exception:
             logging.exception("Failed to open native WebView2 preview window")
             return False
+
+    def prompt_save_pdf_path(self, default_dir: Path, default_filename: str) -> tuple[bool, Path | None]:
+        """
+        Show native Windows '다른 이름으로 저장' dialog owned by the left pywebview window.
+        Returns (dialog_shown, chosen_path_or_None_if_cancelled).
+        """
+        if self._native_ui_window is None:
+            return False, None
+        try:
+            import webview
+
+            dialog_type = getattr(getattr(webview, "FileDialog", None), "SAVE", 30)
+            init_dir = str(default_dir) if default_dir and default_dir.exists() else ""
+            res = self._native_ui_window.create_file_dialog(
+                dialog_type,
+                directory=init_dir,
+                save_filename=default_filename,
+                file_types=("PDF 파일 (*.pdf)",),
+            )
+            if not res:
+                return True, None
+            chosen_raw = res[0] if isinstance(res, (list, tuple)) else str(res)
+            chosen_raw = str(chosen_raw or "").strip()
+            if not chosen_raw:
+                return True, None
+            chosen = Path(chosen_raw)
+            if chosen.suffix.lower() != ".pdf":
+                chosen = chosen.with_suffix(".pdf")
+            return True, chosen
+        except Exception:
+            logging.exception("Native SaveFileDialog failed; falling back to automatic output directory")
+            return False, None
 
     def cleanup_closed_erp_if_needed(self) -> bool:
         """Pump ERP browser state and immediately release dead msedge.exe memory if user closed only the ERP window."""

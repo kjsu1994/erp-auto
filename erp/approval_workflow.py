@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -12,6 +13,19 @@ from erp.voucher_filler import (
     _find_voucher_targets,
     _is_local_ui_page,
 )
+
+TEMP_UPLOAD_STAGE_DIR = Path(tempfile.gettempdir()) / "imt_erp_upload_stage"
+TEMP_AUTO_PDF_DIR = Path(tempfile.gettempdir()) / "imt_erp_auto_pdf"
+
+
+def cleanup_ephemeral_temp_dirs() -> None:
+    """Remove temporary PDF generation and upload staging directories cleanly."""
+    for d in (TEMP_UPLOAD_STAGE_DIR, TEMP_AUTO_PDF_DIR):
+        try:
+            if d.exists():
+                shutil.rmtree(d, ignore_errors=True)
+        except Exception:
+            pass
 
 
 def _parse_amount(text: str) -> float:
@@ -101,9 +115,8 @@ def _stage_local_copy_for_browser_upload(pdf_path: Path) -> Path:
     security-disk (O:\) metadata / alternate data streams that cause Edge's XHR upload
     (POST /File/UploadFileData) to abort with status=0 ('서버 응답을 받지 못했습니다').
     """
-    stage_dir = Path(tempfile.gettempdir()) / "imt_erp_upload_stage"
-    stage_dir.mkdir(parents=True, exist_ok=True)
-    staged = stage_dir / pdf_path.name
+    TEMP_UPLOAD_STAGE_DIR.mkdir(parents=True, exist_ok=True)
+    staged = TEMP_UPLOAD_STAGE_DIR / pdf_path.name
     try:
         raw = pdf_path.read_bytes()
         staged.write_bytes(raw)
@@ -219,23 +232,48 @@ def _attach_pdf_to_approval_frame(page, appr_frame, pdf_path: Path) -> tuple[boo
         return True, f"이미 첨부됨 ({filename})"
 
     upload_file = _stage_local_copy_for_browser_upload(pdf_path)
+    try:
+        # Strategy 1: Native set_input_files scoped to div.fileUpload <input type="file">
+        file_input = appr_frame.locator(
+            "div.fileUpload input[type='file'], div.upload input[type='file'], input[type='file'][id$='_file']"
+        ).first
+        if file_input.count() > 0:
+            for attempt in range(2):
+                try:
+                    if attempt > 0:
+                        appr_frame.evaluate(
+                            """() => {
+                                const inp = document.querySelector("div.fileUpload input[type='file'], div.upload input[type='file'], input[type='file'][id$='_file']");
+                                if (inp) inp.value = '';
+                            }"""
+                        )
+                        time.sleep(1.5)
+                    file_input.set_input_files(str(upload_file))
+                    deadline = time.time() + 10.0
+                    while time.time() < deadline:
+                        err_msg = _check_upload_error()
+                        if err_msg:
+                            return False, f"파일 업로드 오류: {err_msg}"
+                        if _is_file_listed():
+                            time.sleep(1.0)
+                            err_after = _check_upload_error()
+                            if err_after:
+                                return False, f"파일 업로드 오류: {err_after}"
+                            if _is_file_listed():
+                                return True, f"PDF 자동 첨부 완료 ({filename})"
+                        time.sleep(0.4)
+                except Exception as exc:
+                    logging.warning("set_input_files attempt %d failed on approval iframe: %s", attempt + 1, exc)
 
-    # Strategy 1: Native set_input_files scoped to div.fileUpload <input type="file">
-    file_input = appr_frame.locator(
-        "div.fileUpload input[type='file'], div.upload input[type='file'], input[type='file'][id$='_file']"
-    ).first
-    if file_input.count() > 0:
-        for attempt in range(2):
+        # Strategy 2: Click ONLY inside div.fileUpload (never btnAddDeleteLinkedDoc!) with expect_file_chooser
+        trigger = appr_frame.locator(
+            "div.fileUpload a.btnAddFile:visible, div.fileUpload a[id$='_add']:visible, div.fileUpload div.uploadNoFile:visible"
+        ).first
+        if trigger.count() > 0:
             try:
-                if attempt > 0:
-                    appr_frame.evaluate(
-                        """() => {
-                            const inp = document.querySelector("div.fileUpload input[type='file'], div.upload input[type='file'], input[type='file'][id$='_file']");
-                            if (inp) inp.value = '';
-                        }"""
-                    )
-                    time.sleep(1.5)
-                file_input.set_input_files(str(upload_file))
+                with page.expect_file_chooser(timeout=5000) as fc_info:
+                    trigger.click()
+                fc_info.value.set_files(str(upload_file))
                 deadline = time.time() + 10.0
                 while time.time() < deadline:
                     err_msg = _check_upload_error()
@@ -250,34 +288,15 @@ def _attach_pdf_to_approval_frame(page, appr_frame, pdf_path: Path) -> tuple[boo
                             return True, f"PDF 자동 첨부 완료 ({filename})"
                     time.sleep(0.4)
             except Exception as exc:
-                logging.warning("set_input_files attempt %d failed on approval iframe: %s", attempt + 1, exc)
+                logging.warning("expect_file_chooser fallback failed: %s", exc)
 
-    # Strategy 2: Click ONLY inside div.fileUpload (never btnAddDeleteLinkedDoc!) with expect_file_chooser
-    trigger = appr_frame.locator(
-        "div.fileUpload a.btnAddFile:visible, div.fileUpload a[id$='_add']:visible, div.fileUpload div.uploadNoFile:visible"
-    ).first
-    if trigger.count() > 0:
-        try:
-            with page.expect_file_chooser(timeout=5000) as fc_info:
-                trigger.click()
-            fc_info.value.set_files(str(upload_file))
-            deadline = time.time() + 10.0
-            while time.time() < deadline:
-                err_msg = _check_upload_error()
-                if err_msg:
-                    return False, f"파일 업로드 오류: {err_msg}"
-                if _is_file_listed():
-                    time.sleep(1.0)
-                    err_after = _check_upload_error()
-                    if err_after:
-                        return False, f"파일 업로드 오류: {err_after}"
-                    if _is_file_listed():
-                        return True, f"PDF 자동 첨부 완료 ({filename})"
-                time.sleep(0.4)
-        except Exception as exc:
-            logging.warning("expect_file_chooser fallback failed: %s", exc)
-
-    return False, f"전자결재 파일 첨부 영역에 '{filename}' 반영을 확인하지 못했습니다. 오른쪽 화면에서 직접 첨부해 주세요."
+        return False, f"전자결재 파일 첨부 영역에 '{filename}' 반영을 확인하지 못했습니다. 오른쪽 화면에서 직접 첨부해 주세요."
+    finally:
+        if upload_file != pdf_path and upload_file.parent == TEMP_UPLOAD_STAGE_DIR:
+            try:
+                upload_file.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def save_and_prepare_approval(context, pdf_path: str | Path) -> dict[str, Any]:
