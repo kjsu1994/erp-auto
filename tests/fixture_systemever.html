@@ -14,7 +14,7 @@
   <div id="messagePopup" class="msgWrap" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.3); z-index:999;">
     <div id="messageBoxInfo" class="msgBox Info" style="background:#fff; width:360px; margin:120px auto; padding:16px; border:1px solid #333;">
       <div class="msgContent" id="msgContent">자료가 저장되었습니다.</div>
-      <button id="msgBtnOk" onclick="document.getElementById('messagePopup').style.display='none'">확인</button>
+      <button id="msgBtnOk" onclick="if(window.__pendingOkCallback){const fn=window.__pendingOkCallback; window.__pendingOkCallback=null; fn();} document.getElementById('messagePopup').style.display='none'">확인</button>
     </div>
   </div>
   <iframe id="voucherFrame" srcdoc='
@@ -43,6 +43,7 @@
   <ul id="tlbPage_tbl" class="ulToolbar" style="display:flex; gap:8px; list-style:none; padding:4px 0; margin:0 0 8px;">
     <li type="13" col="3"><a href="javascript:;" role="button" onclick="window.__doSave()">저장</a></li>
     <li type="15" col="7" class="Dis"><a href="javascript:;" role="button" onclick="window.__doDelete()">삭제</a></li>
+    <li type="16" col="10"><a href="javascript:;" role="button" onclick="window.__doRowDelete()">행삭제</a></li>
     <li type="115" col="33"><a href="javascript:;" role="button" onclick="window.__doApproval()">결재상신</a></li>
   </ul>
   <div class="top-bar">
@@ -94,27 +95,47 @@
       const host = document.getElementById(hostId);
       const data = Array.from({ length: rowCount }, () => Array(headers.length).fill(""));
       let activeRow = 0, activeCol = 0;
-      const rowHeight = 28, headerHeight = 28;
+      const rowHeight = 28, headerHeight = 28, rowHeaderWidth = 40;
+      let selectedRows = [];
+      let rowAnchor = -1;
 
       const sheet = {
         _name: hostId,
         name: () => hostId,
         getRowCount: (area) => (area === 1 ? 1 : rowCount),
-        getColumnCount: () => headers.length,
+        getColumnCount: (area) => (area === 2 ? 1 : headers.length),
+        getColumnWidth: (c, area) => (area === 2 ? rowHeaderWidth : colWidth),
+        getRowHeight: (r, area) => (area === 1 ? headerHeight : rowHeight),
         getText: (r, c, area) => (area === 1 ? (headers[c] || "") : String(data[r]?.[c] ?? "")),
         getValue: (r, c) => data[r]?.[c] ?? "",
         setValue: (r, c, v) => { if (data[r]) data[r][c] = String(v ?? ""); },
         showCell: () => {},
         setActiveCell: (r, c) => { activeRow = r; activeCol = c; },
-        getCellRect: (r, c) => ({ x: c * colWidth, y: headerHeight + r * rowHeight, width: colWidth, height: rowHeight }),
+        getCellRect: (r, c) => ({ x: rowHeaderWidth + c * colWidth, y: headerHeight + r * rowHeight, width: colWidth, height: rowHeight }),
         _hitTest: (clientX, clientY) => {
           const rect = host.getBoundingClientRect();
           const lx = clientX - rect.left;
           const ly = clientY - rect.top - headerHeight;
-          const r = Math.floor(ly / rowHeight);
-          const c = Math.floor(lx / colWidth);
-          return { r: Math.max(0, Math.min(rowCount - 1, r)), c: Math.max(0, Math.min(headers.length - 1, c)) };
+          const r = Math.max(0, Math.min(rowCount - 1, Math.floor(ly / rowHeight)));
+          if (lx < rowHeaderWidth) {
+            return { r, c: -1, isRowHeader: true };
+          }
+          const c = Math.floor((lx - rowHeaderWidth) / colWidth);
+          return { r, c: Math.max(0, Math.min(headers.length - 1, c)), isRowHeader: false };
         },
+        _selectRowHeader: (r, shiftKey) => {
+          if (shiftKey && rowAnchor >= 0) {
+            const lo = Math.min(rowAnchor, r);
+            const hi = Math.max(rowAnchor, r);
+            selectedRows = [];
+            for (let i = lo; i <= hi; i += 1) selectedRows.push(i);
+          } else {
+            rowAnchor = r;
+            selectedRows = [r];
+          }
+        },
+        _getSelectedRows: () => [...selectedRows],
+        _clearSelectedRows: () => { selectedRows = []; rowAnchor = -1; },
         _getActive: () => ({ r: activeRow, c: activeCol }),
         _data: data,
       };
@@ -149,6 +170,12 @@
 
     main.host.addEventListener("click", (e) => {
       const hit = main.sheet._hitTest(e.clientX, e.clientY);
+      if (hit.isRowHeader) {
+        main.sheet._selectRowHeader(hit.r, Boolean(e.shiftKey));
+        editTarget = null;
+        return;
+      }
+      main.sheet._clearSelectedRows();
       main.sheet.setActiveCell(hit.r, hit.c);
       editTarget = null;
       editor.value = "";
@@ -157,6 +184,7 @@
 
     main.host.addEventListener("dblclick", (e) => {
       const hit = main.sheet._hitTest(e.clientX, e.clientY);
+      if (hit.isRowHeader) return;
       main.sheet.setActiveCell(hit.r, hit.c);
       if (hit.c === 10) {
         openCellEditor("main", hit.r, hit.c);
@@ -204,6 +232,30 @@
     window.__doDelete = () => {
       document.getElementById("txtSlipMstID_txt").value = "";
     };
+    window.__doRowDelete = () => {
+      const sel = main.sheet._getSelectedRows();
+      if (!sel.length) return;
+      const pop = window.parent.document.getElementById("messagePopup");
+      const content = window.parent.document.getElementById("msgContent");
+      if (content) content.textContent = "선택한 행을 삭제하시겠습니까?";
+      window.parent.__pendingOkCallback = () => {
+        const delSet = new Set(sel);
+        const kept = [];
+        for (let i = 0; i < main.sheet._data.length; i += 1) {
+          if (!delSet.has(i)) kept.push(main.sheet._data[i]);
+        }
+        while (kept.length < main.sheet._data.length) {
+          kept.push(Array(mainHeaders.length).fill(""));
+        }
+        for (let i = 0; i < main.sheet._data.length; i += 1) {
+          main.sheet._data[i] = kept[i];
+        }
+        for (const k of Object.keys(mgmtByRow)) delete mgmtByRow[k];
+        main.sheet._clearSelectedRows();
+        window.__recalcTotals();
+      };
+      if (pop) pop.style.display = "block";
+    };
     window.__doApproval = () => {
       const dlg = window.parent.document.getElementById("devDlgArea");
       if (dlg) dlg.style.display = "block";
@@ -247,7 +299,7 @@
     window.GC = {
       Spread: {
         Sheets: {
-          SheetArea: { colHeader: 1 },
+          SheetArea: { colHeader: 1, rowHeader: 2 },
           findControl: (el) => el?.__wb || null,
         },
       },

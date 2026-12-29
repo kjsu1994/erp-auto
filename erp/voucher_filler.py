@@ -101,6 +101,170 @@ def _cell_page_coords(frame, grid_index: int, row: int, col: int) -> tuple[float
     return x, y
 
 
+def _row_header_page_coords(frame, grid_index: int, row: int) -> tuple[float, float] | None:
+    rect = frame.evaluate(
+        "([idx, r]) => window.__IMT_SPREAD__.getRowHeaderRectInFrame(idx, r)",
+        [grid_index, row],
+    )
+    if not rect:
+        return None
+    ox, oy = _frame_offset(frame)
+    try:
+        x = ox + float(rect["centerX"])
+        y = oy + float(rect["centerY"])
+    except (TypeError, ValueError, KeyError):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return x, y
+
+
+def _click_toolbar_button(voucher_frame, button_type: int, label: str) -> bool:
+    """
+    Click a SystemEver #tlbPage_tbl toolbar button using real Playwright click().
+    Handles both wide layout (direct visible button) and narrow layout (#btnPgmToolbarMore dropdown).
+    """
+    direct = voucher_frame.locator(f"#tlbPage_tbl li[type='{button_type}'] a:visible").first
+    try:
+        if direct.count() > 0:
+            parent_cls = voucher_frame.evaluate(
+                "(t) => document.querySelector(`#tlbPage_tbl li[type='${t}']`)?.className || ''",
+                str(button_type),
+            )
+            if "Dis" in parent_cls.split():
+                return False
+            direct.click(timeout=5000)
+            return True
+    except Exception:
+        pass
+
+    # Fallback: narrow window collapses toolbar buttons into #btnPgmToolbarMore ("모든기능")
+    try:
+        more_btn = voucher_frame.locator("#btnPgmToolbarMore:visible").first
+        if more_btn.count() > 0:
+            more_btn.click(timeout=3000)
+            time.sleep(0.35)
+            item = voucher_frame.locator(
+                f"a.item:has-text('{label}'):visible, li:has-text('{label}') a:visible"
+            ).first
+            if item.count() > 0:
+                item.click(timeout=5000)
+                return True
+    except Exception:
+        pass
+
+    # Secondary fallback by exact text inside toolbar
+    try:
+        by_text = voucher_frame.locator(f"#tlbPage_tbl li:has-text('{label}') a:visible").first
+        if by_text.count() > 0:
+            by_text.click(timeout=5000)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _confirm_row_delete_dialog(page, timeout_sec: float = 3.0) -> bool:
+    """Wait for SystemEver's '#messagePopup' row-delete confirmation dialog and click '#msgBtnOk'."""
+    deadline = time.time() + timeout_sec
+    clicked = False
+    while time.time() < deadline:
+        try:
+            ok_btn = page.locator("#messagePopup:visible #msgBtnOk:visible").first
+            if ok_btn.count() > 0:
+                ok_btn.click(timeout=2000)
+                clicked = True
+                break
+        except Exception:
+            pass
+        time.sleep(0.12)
+
+    if not clicked:
+        return False
+
+    close_deadline = time.time() + 1.5
+    while time.time() < close_deadline:
+        try:
+            if page.locator("#messagePopup:visible").count() == 0:
+                break
+        except Exception:
+            break
+        time.sleep(0.1)
+    return True
+
+
+def _clear_existing_unsaved_rows(context, page, main_frame, main_meta: dict[str, Any]) -> dict[str, Any]:
+    """
+    Cleanly remove existing unsaved rows in #SS_Row_c via real mouse row-header selection
+    (click firstRow -> Shift+click lastRow) + toolbar '행삭제'(type=16) + '#msgBtnOk' confirm.
+    """
+    _dismiss_open_code_help_modals(context)
+    initial = main_frame.evaluate(
+        "(idx) => window.__IMT_SPREAD__.findFilledRowRange(idx, 100)",
+        main_meta["index"],
+    ) or {"count": 0, "firstRow": -1, "lastRow": -1, "rows": []}
+    initial_count = int(initial.get("count") or 0)
+    if initial_count <= 0:
+        return {"ok": True, "deleted": 0, "remaining": 0, "note": ""}
+
+    remaining_info = initial
+    for _attempt in range(3):
+        first_row = int(remaining_info.get("firstRow", -1))
+        last_row = int(remaining_info.get("lastRow", -1))
+        if first_row < 0 or last_row < first_row:
+            break
+
+        first_coords = _row_header_page_coords(main_frame, main_meta["index"], first_row)
+        if not first_coords:
+            break
+        page.mouse.click(first_coords[0], first_coords[1])
+        time.sleep(0.15)
+
+        if last_row > first_row:
+            last_coords = _row_header_page_coords(main_frame, main_meta["index"], last_row)
+            if not last_coords:
+                break
+            page.keyboard.down("Shift")
+            try:
+                time.sleep(0.05)
+                page.mouse.click(last_coords[0], last_coords[1])
+                time.sleep(0.05)
+            finally:
+                page.keyboard.up("Shift")
+            time.sleep(0.2)
+
+        if not _click_toolbar_button(main_frame, 16, "행삭제"):
+            break
+
+        _confirm_row_delete_dialog(page, timeout_sec=3.0)
+        time.sleep(0.35)
+        _dismiss_open_code_help_modals(context)
+
+        remaining_info = main_frame.evaluate(
+            "(idx) => window.__IMT_SPREAD__.findFilledRowRange(idx, 100)",
+            main_meta["index"],
+        ) or {"count": 0, "firstRow": -1, "lastRow": -1, "rows": []}
+        if int(remaining_info.get("count") or 0) == 0:
+            return {
+                "ok": True,
+                "deleted": initial_count,
+                "remaining": 0,
+                "note": f"기존 {initial_count}행 삭제 후 1행부터 새로 입력",
+            }
+
+    remaining_count = int(remaining_info.get("count") or 0)
+    return {
+        "ok": remaining_count == 0,
+        "deleted": max(initial_count - remaining_count, 0),
+        "remaining": remaining_count,
+        "note": (
+            f"기존 {initial_count}행 삭제 후 1행부터 새로 입력"
+            if remaining_count == 0
+            else f"기존 미저장 행({remaining_count}행 남음)을 자동으로 비우지 못했습니다. 오른쪽 ERP에서 행삭제 후 다시 시도해 주세요."
+        ),
+    }
+
+
 def _is_local_ui_page(page) -> bool:
     try:
         low = (page.url or "").lower()
@@ -534,6 +698,65 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
     project_candidates: list[str] = []
     error_summary = ""
 
+    # Step 0: Guard saved vouchers & clear existing unsaved rows when overwrite mode is enabled
+    if req.clear_existing_rows:
+        try:
+            summary = main_frame.evaluate("() => window.__IMT_SPREAD__.readVoucherSummary()") or {}
+        except Exception:
+            summary = {}
+        slip_no = str(summary.get("slipNo") or "").strip()
+        if slip_no:
+            msg = (
+                f"이미 저장된 전표(전표번호: {slip_no})가 열려 있습니다. "
+                "새 정산을 입력하려면 오른쪽 ERP 상단 [신규]를 누르거나 저장된 전표를 정리한 뒤 다시 1단계를 실행하세요."
+            )
+            return {
+                "success": False,
+                "steps": [
+                    {
+                        "step": "저장 전표 보호 확인",
+                        "ok": False,
+                        "detail": f"이미 저장된 전표({slip_no}) 보호 — 덮어쓰기 중단",
+                    }
+                ],
+                "management_results": [],
+                "warnings": [msg],
+                "invalid_fields": [],
+                "project_candidates": [],
+                "error_summary": msg,
+                "save_invoked": False,
+                "note": msg,
+            }
+
+        clear_res = _clear_existing_unsaved_rows(context, page, main_frame, main_meta)
+        if not clear_res["ok"]:
+            msg = clear_res["note"]
+            return {
+                "success": False,
+                "steps": [
+                    {
+                        "step": "기존 미저장 행 초기화",
+                        "ok": False,
+                        "detail": msg,
+                    }
+                ],
+                "management_results": [],
+                "warnings": [msg],
+                "invalid_fields": [],
+                "project_candidates": [],
+                "error_summary": msg,
+                "save_invoked": False,
+                "note": msg,
+            }
+        if clear_res["deleted"] > 0:
+            steps.append(
+                {
+                    "step": "기존 미저장 행 초기화",
+                    "ok": True,
+                    "detail": clear_res["note"],
+                }
+            )
+
     # Step 1: Accounting date
     date_res = _fill_accounting_date(page, main_frame, req.accounting_date)
     steps.append({"step": "회계일", "ok": date_res["ok"], "detail": date_res["note"]})
@@ -542,7 +765,10 @@ def fill_voucher_in_context(context, req: FillVoucherRequest) -> dict[str, Any]:
 
     # Step 2: Main grid paste (matching proven Excel -> Ctrl+V workflow)
     header_map: dict[str, int] = main_meta["headerMap"]
-    start_row = _find_first_writable_row(main_frame, main_meta)
+    if req.clear_existing_rows:
+        start_row = max(int(main_meta.get("headerRow", -1)) + 1, 0)
+    else:
+        start_row = _find_first_writable_row(main_frame, main_meta)
     start_col, tsv = _build_aligned_tsv(req.voucher_lines, header_map)
 
     paste_popups: list[dict[str, str]] = []

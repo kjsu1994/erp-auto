@@ -57,7 +57,13 @@ def main() -> None:
     site = load_preferences().get("erp_site", "pms")
     logging.info("Starting IMT ERP automation server at %s (site=%s)", ui_url, site)
 
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None)
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_config=None,
+        timeout_graceful_shutdown=3,
+    )
     server = uvicorn.Server(config)
 
     def _lifecycle_worker() -> None:
@@ -90,12 +96,23 @@ def main() -> None:
             server.should_exit = True
             return
 
-        # Auto-shutdown background pythonw server cleanly once user closes Edge
+        # Auto-shutdown background server & Playwright/Edge processes cleanly once user closes Edge
         while not server.should_exit:
-            time.sleep(2.0)
+            time.sleep(1.5)
             if browser_mgr.has_browser_closed_after_launch():
-                logging.info("Edge closed by user; shutting down background server.")
+                logging.info("Edge closed by user; shutting down background server and Playwright driver.")
+                try:
+                    browser_mgr.close()
+                except Exception:
+                    logging.exception("Error during browser_mgr.close()")
                 server.should_exit = True
+
+                def _force_exit_watchdog() -> None:
+                    time.sleep(6.0)
+                    logging.warning("Graceful shutdown timed out; forcing process exit.")
+                    os._exit(0)
+
+                threading.Thread(target=_force_exit_watchdog, name="ShutdownWatchdog", daemon=True).start()
                 break
 
     threading.Thread(target=_lifecycle_worker, name="WorkspaceLifecycle", daemon=True).start()

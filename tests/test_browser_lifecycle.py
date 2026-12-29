@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+import ctypes
+import time
+
+from erp.browser_manager import ErpBrowserManager
+
+WM_CLOSE = 0x0010
+
+
+def _find_visible_hwnds_by_title(substr: str) -> list[int]:
+    user32 = ctypes.windll.user32
+    hits: list[int] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def _cb(hwnd, _lparam):
+        if user32.IsWindowVisible(hwnd):
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n > 0:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                if substr in buf.value:
+                    hits.append(int(hwnd))
+        return True
+
+    user32.EnumWindows(_cb, 0)
+    return hits
+
+
+def test_wm_close_on_edge_windows_triggers_shutdown_and_releases_browsers():
+    mgr = ErpBrowserManager()
+    ui_title = "IMT_LIFECYCLE_UI_TEST_771"
+    erp_title = "IMT_LIFECYCLE_ERP_TEST_772"
+
+    try:
+        def _launch_pair():
+            mgr._ensure_browser_unlocked()
+            mgr._side_by_side = True
+            mgr._erp_page = mgr._context.new_page()
+            mgr._erp_page.set_content(f"<html><head><title>{erp_title}</title></head><body>ERP</body></html>")
+
+            mgr._ui_browser = mgr._playwright.chromium.launch(
+                channel="msedge",
+                headless=False,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+            mgr._ui_context = mgr._ui_browser.new_context(no_viewport=True)
+            mgr._ui_page = mgr._ui_context.new_page()
+            mgr._ui_page.set_content(f"<html><head><title>{ui_title}</title></head><body>UI</body></html>")
+
+        mgr.execute(_launch_pair)
+        time.sleep(0.5)
+
+        assert mgr.has_browser_closed_after_launch() is False
+
+        # Close right ERP window via real Windows WM_CLOSE (simulating clicking [X])
+        erp_hwnds = _find_visible_hwnds_by_title(erp_title)
+        assert erp_hwnds, "Expected visible ERP Edge window"
+        ctypes.windll.user32.PostMessageW(erp_hwnds[0], WM_CLOSE, 0, 0)
+        time.sleep(0.6)
+
+        # Left UI is still open -> app stays alive, but ERP browser MUST already be freed!
+        assert mgr.has_browser_closed_after_launch() is False
+        assert mgr._browser is None
+
+        # Now close left UI window via real Windows WM_CLOSE
+        ui_hwnds = _find_visible_hwnds_by_title(ui_title)
+        assert ui_hwnds, "Expected visible UI Edge window"
+        ctypes.windll.user32.PostMessageW(ui_hwnds[0], WM_CLOSE, 0, 0)
+        time.sleep(0.6)
+
+        # Both windows closed -> MUST return True immediately (without hanging on Playwright sync flag!)
+        assert mgr.has_browser_closed_after_launch() is True
+        assert mgr._ui_browser is None
+    finally:
+        mgr.close()
+
+    assert mgr._playwright is None
+    assert mgr._browser is None
+    assert mgr._ui_browser is None
+    assert mgr._running is False

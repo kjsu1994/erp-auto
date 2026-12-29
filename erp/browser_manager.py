@@ -76,28 +76,109 @@ class ErpBrowserManager:
             return payload
         raise payload
 
-    def _is_alive_unlocked(self) -> bool:
+    def _close_erp_browser_unlocked(self) -> None:
+        if self._context is not None:
+            try:
+                self._context.close()
+            except Exception:
+                pass
+        if self._browser is not None:
+            try:
+                self._browser.close()
+            except Exception:
+                pass
+        if not self._side_by_side:
+            self._ui_context = None
+            self._ui_page = None
+        self._context = None
+        self._browser = None
+        self._erp_page = None
+
+    def _close_ui_browser_unlocked(self) -> None:
+        if self._side_by_side:
+            if self._ui_context is not None:
+                try:
+                    self._ui_context.close()
+                except Exception:
+                    pass
+            if self._ui_browser is not None:
+                try:
+                    self._ui_browser.close()
+                except Exception:
+                    pass
+        self._ui_context = None
+        self._ui_browser = None
+        self._ui_page = None
+
+    def _pump_page_alive_unlocked(self, page) -> bool:
+        """
+        Actively pump Playwright's sync greenlet/driver pipe via a 1ms wait_for_timeout IPC call.
+        Without an IPC call, Playwright sync's page.is_closed() stays False even after
+        the user closes the Edge window (WM_CLOSE), leaving --no-startup-window msedge.exe
+        processes alive in memory indefinitely.
+        Using wait_for_timeout(1) instead of evaluate() avoids blocking on page navigation or JS dialogs.
+        """
+        if page is None:
+            return False
+        try:
+            if page.is_closed():
+                return False
+            page.wait_for_timeout(1)
+            return not page.is_closed()
+        except Exception:
+            return False
+
+    def _is_alive_unlocked(self, pump: bool = False) -> bool:
         if self._browser is None or self._context is None:
             return False
         try:
             if not self._browser.is_connected():
                 raise RuntimeError("disconnected")
-            _ = self._context.pages
+            if pump:
+                alive_pages = []
+                for p in list(self._context.pages):
+                    if self._pump_page_alive_unlocked(p):
+                        alive_pages.append(p)
+                if not alive_pages:
+                    # All pages/windows closed: close --no-startup-window msedge.exe immediately to free RAM
+                    self._close_erp_browser_unlocked()
+                    return False
+                if self._erp_page is not None and self._erp_page not in alive_pages:
+                    self._erp_page = None
+            else:
+                _ = self._context.pages
             return True
         except Exception:
-            self._browser = None
-            self._context = None
-            self._erp_page = None
+            self._close_erp_browser_unlocked()
             return False
 
-    def _is_ui_alive_unlocked(self) -> bool:
+    def _is_ui_alive_unlocked(self, pump: bool = False) -> bool:
         if self._ui_page is None:
             return False
         try:
             if self._ui_browser is not None and not self._ui_browser.is_connected():
+                self._close_ui_browser_unlocked()
                 return False
+            if pump:
+                alive = self._pump_page_alive_unlocked(self._ui_page)
+                if not alive:
+                    # Also check if another UI tab exists in _ui_context before declaring closed
+                    if self._side_by_side and self._ui_context is not None:
+                        for p in list(self._ui_context.pages):
+                            if self._pump_page_alive_unlocked(p):
+                                self._ui_page = p
+                                return True
+                        self._close_ui_browser_unlocked()
+                    else:
+                        self._ui_page = None
+                    return False
+                return True
             return not self._ui_page.is_closed()
         except Exception:
+            if self._side_by_side:
+                self._close_ui_browser_unlocked()
+            else:
+                self._ui_page = None
             return False
 
     def _refresh_cached_status_unlocked(self) -> None:
@@ -599,11 +680,11 @@ class ErpBrowserManager:
             return False
 
         def _check() -> bool:
-            ui_open = self._is_ui_alive_unlocked()
-            erp_open = self._is_alive_unlocked() and (self._find_erp_page_unlocked() is not None)
-            if self._side_by_side:
-                # Exit cleanly once user closes the left UI control window
-                return not ui_open
+            ui_open = self._is_ui_alive_unlocked(pump=True)
+            erp_alive = self._is_alive_unlocked(pump=True)
+            erp_open = erp_alive and (self._find_erp_page_unlocked() is not None)
+            self._refresh_cached_status_unlocked()
+            # Shut down server & Playwright driver once all user Edge windows are closed
             return (not ui_open) and (not erp_open)
 
         try:
@@ -616,33 +697,19 @@ class ErpBrowserManager:
             return
 
         def _work() -> None:
-            for ctx in (self._ui_context, self._context):
-                if ctx is not None:
-                    try:
-                        ctx.close()
-                    except Exception:
-                        pass
-            self._ui_context = None
-            self._context = None
-            self._ui_page = None
-            self._erp_page = None
-            for br in (self._ui_browser, self._browser):
-                if br is not None:
-                    try:
-                        br.close()
-                    except Exception:
-                        pass
-            self._ui_browser = None
-            self._browser = None
+            self._close_ui_browser_unlocked()
+            self._close_erp_browser_unlocked()
             if self._playwright is not None:
                 try:
                     self._playwright.stop()
                 except Exception:
                     pass
                 self._playwright = None
+            self._running = False
 
         try:
             self.execute(_work)
         except Exception:
-            pass
-        self._running = False
+            self._running = False
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=3.0)

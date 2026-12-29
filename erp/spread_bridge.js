@@ -249,6 +249,143 @@
     };
   }
 
+  function getRowHeaderRectInFrame(gridIndex, row) {
+    const instances = collectSpreadInstances();
+    const target = instances[gridIndex];
+    if (!target) return null;
+    const { workbook, host } = target;
+    const sheet = workbook.getActiveSheet();
+    try {
+      const VP = window.GC?.Spread?.Sheets?.VerticalPosition;
+      const HP = window.GC?.Spread?.Sheets?.HorizontalPosition;
+      if (typeof sheet.showCell === "function") {
+        sheet.showCell(row, 0, VP ? VP.nearest : 2, HP ? HP.nearest : 2);
+      }
+    } catch {
+      // ignore scroll errors
+    }
+    try {
+      host.scrollIntoView({ block: "nearest", inline: "nearest" });
+    } catch {
+      // ignore
+    }
+    const hostRect = host.getBoundingClientRect();
+    const SheetArea = window.GC?.Spread?.Sheets?.SheetArea;
+    const rowHeaderArea = SheetArea?.rowHeader;
+    const colHeaderArea = SheetArea?.colHeader;
+
+    let rhW = 0;
+    try {
+      const rhColCnt = Math.max(Number(sheet.getColumnCount?.(rowHeaderArea) || 1), 1);
+      for (let c = 0; c < rhColCnt; c += 1) {
+        const w = Number(sheet.getColumnWidth?.(c, rowHeaderArea) || 0);
+        if (Number.isFinite(w) && w > 0) rhW += w;
+      }
+    } catch {
+      rhW = 0;
+    }
+    if (!Number.isFinite(rhW) || rhW <= 0) rhW = 40;
+
+    let cellRect = null;
+    try {
+      cellRect = sheet.getCellRect(row, 0);
+      if (!cellRect || !Number.isFinite(cellRect.y) || !Number.isFinite(cellRect.height) || cellRect.height <= 0) {
+        cellRect = sheet.getCellRect(row, 0, 1, 1) || sheet.getCellRect(row, 0, 0, 1) || sheet.getCellRect(row, 0, 1, 0);
+      }
+    } catch {
+      cellRect = null;
+    }
+
+    let relY = null;
+    let rowH = null;
+    if (cellRect && Number.isFinite(cellRect.y) && Number.isFinite(cellRect.height) && cellRect.height > 0) {
+      relY = cellRect.y;
+      rowH = cellRect.height;
+    } else {
+      try {
+        const chH = Number(sheet.getRowHeight?.(0, colHeaderArea) || 28);
+        const h = Number(sheet.getRowHeight?.(row) || sheet.getRowHeight?.(0) || 26);
+        if (Number.isFinite(chH) && Number.isFinite(h) && h > 0) {
+          relY = chH + row * h;
+          rowH = h;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!Number.isFinite(relY) || !Number.isFinite(rowH) || rowH <= 0) {
+      return null;
+    }
+    const cx = hostRect.left + rhW / 2;
+    const cy = hostRect.top + relY + rowH / 2;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+      return null;
+    }
+    return {
+      x: hostRect.left,
+      y: hostRect.top + relY,
+      width: rhW,
+      height: rowH,
+      centerX: cx,
+      centerY: cy,
+    };
+  }
+
+  function findFilledRowRange(gridIndex, maxScanRows = 100) {
+    const instances = collectSpreadInstances();
+    const target = instances[gridIndex];
+    if (!target) return { count: 0, firstRow: -1, lastRow: -1, rows: [] };
+    const sheet = target.workbook.getActiveSheet();
+    const info = mapHeaders(sheet);
+    const startRow = Math.max(info.headerRow + 1, 0);
+    const maxR = Math.min(info.rowCount, startRow + Math.max(Number(maxScanRows) || 100, 1));
+    const m = info.map || {};
+    const textCols = ["lineNo", "account", "costType", "subAccount", "description", "evidence", "department", "costCenter", "vendor"]
+      .map((k) => m[k])
+      .filter((c) => typeof c === "number");
+    const numCols = ["debit", "credit"]
+      .map((k) => m[k])
+      .filter((c) => typeof c === "number");
+    const fallbackCols = Math.min(info.colCount, 12);
+
+    const filledRows = [];
+    for (let r = startRow; r < maxR; r += 1) {
+      let hasData = false;
+      if (textCols.length > 0 || numCols.length > 0) {
+        for (const c of textCols) {
+          if (cellText(sheet, r, c).trim() !== "") {
+            hasData = true;
+            break;
+          }
+        }
+        if (!hasData) {
+          for (const c of numCols) {
+            const raw = cellText(sheet, r, c).replace(/[,\s]/g, "").trim();
+            if (raw !== "" && raw !== "0" && raw !== "0.0" && raw !== "0.00") {
+              hasData = true;
+              break;
+            }
+          }
+        }
+      } else {
+        for (let c = 0; c < fallbackCols; c += 1) {
+          const raw = cellText(sheet, r, c).replace(/[,\s]/g, "").trim();
+          if (raw !== "" && raw !== "0") {
+            hasData = true;
+            break;
+          }
+        }
+      }
+      if (hasData) filledRows.push(r);
+    }
+    return {
+      count: filledRows.length,
+      firstRow: filledRows.length ? filledRows[0] : -1,
+      lastRow: filledRows.length ? filledRows[filledRows.length - 1] : -1,
+      rows: filledRows,
+    };
+  }
+
   function readRows(gridIndex, startRow, count) {
     const instances = collectSpreadInstances();
     const target = instances[gridIndex];
@@ -609,6 +746,8 @@
   window.__IMT_SPREAD__ = {
     describeInstances,
     getCellRectInFrame,
+    getRowHeaderRectInFrame,
+    findFilledRowRange,
     readRows,
     readInternalCodes,
     readIdentity,

@@ -6,7 +6,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from erp.voucher_filler import _ensure_bridge, _find_voucher_targets, _is_local_ui_page
+from erp.voucher_filler import (
+    _click_toolbar_button,
+    _ensure_bridge,
+    _find_voucher_targets,
+    _is_local_ui_page,
+)
 
 
 def _parse_amount(text: str) -> float:
@@ -44,51 +49,6 @@ def _find_visible_approval_frame(context):
             except Exception:
                 continue
     return None
-
-
-def _click_toolbar_button(voucher_frame, button_type: int, label: str) -> bool:
-    """
-    Click a SystemEver #tlbPage_tbl toolbar button using real Playwright click().
-    Handles both wide layout (direct visible button) and narrow layout (#btnPgmToolbarMore dropdown).
-    """
-    direct = voucher_frame.locator(f"#tlbPage_tbl li[type='{button_type}'] a:visible").first
-    try:
-        if direct.count() > 0:
-            parent_cls = voucher_frame.evaluate(
-                "(t) => document.querySelector(`#tlbPage_tbl li[type='${t}']`)?.className || ''",
-                str(button_type),
-            )
-            if "Dis" in parent_cls.split():
-                return False
-            direct.click(timeout=5000)
-            return True
-    except Exception:
-        pass
-
-    # Fallback: narrow window collapses toolbar buttons into #btnPgmToolbarMore ("모든기능")
-    try:
-        more_btn = voucher_frame.locator("#btnPgmToolbarMore:visible").first
-        if more_btn.count() > 0:
-            more_btn.click(timeout=3000)
-            time.sleep(0.35)
-            item = voucher_frame.locator(
-                f"a.item:has-text('{label}'):visible, li:has-text('{label}') a:visible"
-            ).first
-            if item.count() > 0:
-                item.click(timeout=5000)
-                return True
-    except Exception:
-        pass
-
-    # Secondary fallback by exact text inside toolbar
-    try:
-        by_text = voucher_frame.locator(f"#tlbPage_tbl li:has-text('{label}') a:visible").first
-        if by_text.count() > 0:
-            by_text.click(timeout=5000)
-            return True
-    except Exception:
-        pass
-    return False
 
 
 def _poll_and_handle_system_dialog(page) -> tuple[bool, str, bool]:

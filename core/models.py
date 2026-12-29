@@ -132,4 +132,5 @@ class FillVoucherRequest(BaseModel):
     project_code: str
     voucher_lines: list[VoucherLine]
     fill_management: bool = True
+    clear_existing_rows: bool = True
     paste_mode: Literal["auto", "tsv_paste", "cell_by_cell"] = "auto"

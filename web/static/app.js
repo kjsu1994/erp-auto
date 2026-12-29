@@ -407,13 +407,16 @@ async function inspectErp(saveDump = false, silent = false) {
       if (!silent) showErpLog(data.error || "ERP 화면을 확인하지 못했습니다.");
       return;
     }
+    let identityChanged = false;
     if (data.identity?.employeeName && !$("employeeName").value.trim()) {
       $("employeeName").value = data.identity.employeeName;
+      identityChanged = true;
     }
     if (data.identity?.departmentName && !$("departmentName").value.trim()) {
       $("departmentName").value = data.identity.departmentName;
+      identityChanged = true;
     }
-    if (data.identity?.employeeName || data.identity?.departmentName) {
+    if (identityChanged) {
       scheduleCalculate();
     }
     if (data.main_voucher_found) {
@@ -478,6 +481,7 @@ async function fillErp() {
       project_code: $("projectCode").value.trim(),
       voucher_lines: state.lastCalc.voucher_lines,
       fill_management: $("chkFillManagement").checked,
+      clear_existing_rows: $("chkClearExistingRows") ? $("chkClearExistingRows").checked : true,
       paste_mode: "auto",
     };
     const res = await fetch("/api/erp/fill", {
