@@ -82,3 +82,50 @@ def test_recent_projects_max_three_and_delete_api(tmp_path, monkeypatch):
     # Reload from disk to verify persistence
     recents_reloaded = client.get("/api/preferences").json()["preferences"]["recent_projects"]
     assert [p["code"] for p in recents_reloaded] == ["PJT-004", "PJT-002"]
+
+
+def test_erp_launch_uses_auto_login_when_credentials_saved(monkeypatch):
+    import web.server as srv
+
+    called = {}
+
+    monkeypatch.setattr(
+        srv,
+        "load_credentials",
+        lambda: {"user_id": "tester@imtplus.com", "password": "secret", "auto_login": True},
+    )
+
+    def _fake_auto_login(site, user_id, password, focus_ui_after=True):
+        called["mode"] = "auto_login"
+        called["site"] = site
+        called["user_id"] = user_id
+        called["focus_ui_after"] = focus_ui_after
+        return {"ok": True, "logged_in": True, "voucher_ready": True, "message": "자동 로그인 및 전표입력 화면 연결 완료!"}
+
+    monkeypatch.setattr(srv.browser_mgr, "auto_login_and_open_voucher", _fake_auto_login)
+    r = client.post("/api/erp/launch", json={"site": "pms", "navigate": False})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["auto_login_used"] is True
+    assert called == {"mode": "auto_login", "site": "pms", "user_id": "tester@imtplus.com", "focus_ui_after": False}
+
+
+def test_erp_launch_falls_back_when_no_credentials(monkeypatch):
+    import web.server as srv
+
+    called = {}
+    monkeypatch.setattr(srv, "load_credentials", lambda: None)
+
+    def _fake_launch(site, navigate_if_different=False):
+        called["mode"] = "plain_launch"
+        called["site"] = site
+        return {"launched": True, "url": "https://pms.systemevererp.com/", "page_count": 1}
+
+    monkeypatch.setattr(srv.browser_mgr, "launch_or_focus_erp", _fake_launch)
+    r = client.post("/api/erp/launch", json={"site": "mfg", "navigate": False})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["auto_login_used"] is False
+    assert called == {"mode": "plain_launch", "site": "mfg"}

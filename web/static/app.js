@@ -520,19 +520,32 @@ function setErpBadge(cls, text) {
 }
 
 async function launchErp(navigate = false) {
-  setErpBadge("pending", "ERP 창 여는 중...");
+  if (state.busy) return;
+  const btn = $("btnLaunchErp");
+  state.busy = true;
+  if (btn) btn.disabled = true;
+  setErpBadge("pending", state.credSaved ? "ERP 창 · 자동 로그인 중..." : "ERP 창 여는 중...");
   try {
     const res = await fetch("/api/erp/launch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ site: state.erpSite, navigate }),
+      body: JSON.stringify({ site: state.erpSite, navigate, auto_login: true }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "실행 실패");
+    if (data.auto_login_used && data.ok === false) {
+      setFooterNote("error", data.message || "자동 로그인을 확인해 주세요.");
+    } else if (data.auto_login_used && data.message) {
+      setFooterNote("ok", data.message);
+    }
+    state.busy = false;
     await inspectErp(false, true);
   } catch (err) {
     setErpBadge("error", "ERP 열기 실패");
     showErpLog(err.message);
+  } finally {
+    state.busy = false;
+    if (btn) btn.disabled = false;
   }
 }
 

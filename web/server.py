@@ -245,9 +245,20 @@ def api_open_folder(payload: dict[str, Any]) -> dict[str, Any]:
 def api_erp_launch(payload: dict[str, Any]) -> dict[str, Any]:
     site = str(payload.get("site") or "pms")
     navigate = bool(payload.get("navigate", False))
+    use_auto_login = bool(payload.get("auto_login", True))
     try:
+        if use_auto_login:
+            creds = load_credentials()
+            if creds and creds.get("user_id") and creds.get("password"):
+                res = browser_mgr.auto_login_and_open_voucher(
+                    site=site,
+                    user_id=creds["user_id"],
+                    password=creds["password"],
+                    focus_ui_after=False,
+                )
+                return {"auto_login_used": True, **res}
         res = browser_mgr.launch_or_focus_erp(site, navigate_if_different=navigate)
-        return {"ok": True, **res}
+        return {"ok": True, "auto_login_used": False, **res}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Edge ERP 창을 열지 못했습니다: {exc}")
 
