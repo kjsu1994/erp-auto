@@ -598,38 +598,50 @@ class ErpBrowserManager:
             except Exception:
                 pass
 
-            pre_diag = inspect_context(self._context)
-            if pre_diag.get("main_voucher_found"):
-                if focus_ui_after and self._ui_page is not None and not self._ui_page.is_closed():
-                    try:
-                        self._ui_page.bring_to_front()
-                    except Exception:
-                        pass
-                self._refresh_cached_status_unlocked()
-                return {
-                    "ok": True,
-                    "logged_in": True,
-                    "voucher_ready": True,
-                    "identity": pre_diag.get("identity", {}),
-                    "message": "전표입력 화면이 이미 연결되어 있습니다.",
-                }
+            # Fast path: skip heavy inspect_context() when login inputs are already visible
+            fast_on_login = False
+            try:
+                fast_on_login = (
+                    erp_page.locator("#txtLoginId:visible").count() > 0
+                    and erp_page.locator("#inputLoginPwd:visible").count() > 0
+                )
+            except Exception:
+                fast_on_login = False
 
-            deadline = time.time() + 10.0
-            on_login_page = False
-            while time.time() < deadline:
-                if not self._pump_page_alive_unlocked(erp_page):
-                    return _aborted_closed()
-                try:
-                    if erp_page.locator("#txtLoginId:visible").count() > 0 and erp_page.locator("#inputLoginPwd:visible").count() > 0:
-                        on_login_page = True
-                        break
-                    if erp_page.get_by_text("회계", exact=True).count() > 0 or erp_page.get_by_text("전표입력", exact=True).count() > 0:
-                        on_login_page = False
-                        break
-                except Exception:
+            if not fast_on_login:
+                pre_diag = inspect_context(self._context)
+                if pre_diag.get("main_voucher_found"):
+                    if focus_ui_after and self._ui_page is not None and not self._ui_page.is_closed():
+                        try:
+                            self._ui_page.bring_to_front()
+                        except Exception:
+                            pass
+                    self._refresh_cached_status_unlocked()
+                    return {
+                        "ok": True,
+                        "logged_in": True,
+                        "voucher_ready": True,
+                        "identity": pre_diag.get("identity", {}),
+                        "message": "전표입력 화면이 이미 연결되어 있습니다.",
+                    }
+
+            on_login_page = fast_on_login
+            if not on_login_page:
+                deadline = time.time() + 10.0
+                while time.time() < deadline:
                     if not self._pump_page_alive_unlocked(erp_page):
                         return _aborted_closed()
-                time.sleep(0.35)
+                    try:
+                        if erp_page.locator("#txtLoginId:visible").count() > 0 and erp_page.locator("#inputLoginPwd:visible").count() > 0:
+                            on_login_page = True
+                            break
+                        if erp_page.get_by_text("회계", exact=True).count() > 0 or erp_page.get_by_text("전표입력", exact=True).count() > 0:
+                            on_login_page = False
+                            break
+                    except Exception:
+                        if not self._pump_page_alive_unlocked(erp_page):
+                            return _aborted_closed()
+                    time.sleep(0.18)
 
             if on_login_page:
                 erp_page.locator("#txtLoginId").fill(user_id)
@@ -639,7 +651,7 @@ class ErpBrowserManager:
                 login_deadline = time.time() + 18.0
                 logged_in = False
                 while time.time() < login_deadline:
-                    time.sleep(0.5)
+                    time.sleep(0.22)
                     if not self._pump_page_alive_unlocked(erp_page):
                         return _aborted_closed()
                     try:
@@ -678,7 +690,15 @@ class ErpBrowserManager:
                         "voucher_ready": False,
                         "message": "로그인 완료를 확인하지 못했습니다. 오른쪽 ERP 화면을 확인해 주세요.",
                     }
-                time.sleep(1.5)
+                # Poll briefly for main shell ('회계' / '전표입력') instead of fixed 1.5s sleep
+                shell_deadline = time.time() + 3.0
+                while time.time() < shell_deadline:
+                    try:
+                        if erp_page.locator("a.devModuleItem:has-text('회계')").count() > 0 or erp_page.get_by_text("전표입력", exact=True).count() > 0:
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(0.15)
 
             def _click_process_menu_program(program_name: str = "전표입력") -> bool:
                 """Click a program tile inside SystemEver's ProcessMenu/Open iframe (works without Favorites)."""
@@ -751,7 +771,14 @@ class ErpBrowserManager:
                             acct.click()
                             acct_clicked = True
                     if acct_clicked:
-                        time.sleep(1.2)
+                        menu_deadline = time.time() + 3.0
+                        while time.time() < menu_deadline:
+                            try:
+                                if erp_page.locator("#programMenuList .devDepthTitle:has-text('ESS')").count() > 0:
+                                    break
+                            except Exception:
+                                pass
+                            time.sleep(0.15)
 
                     # Step B: Click '[ESS] 회계' / '[ESS회계]' in #programMenuList
                     ess_clicked = False
@@ -773,15 +800,21 @@ class ErpBrowserManager:
                         except Exception:
                             continue
                     if ess_clicked:
-                        time.sleep(1.8)
+                        pm_deadline = time.time() + 3.5
+                        while time.time() < pm_deadline:
+                            if _click_process_menu_program("전표입력"):
+                                navigated = True
+                                break
+                            time.sleep(0.18)
 
                     # Step C: Wait for ProcessMenu/Open iframe and click '전표입력' .programArea
-                    nav_deadline = time.time() + 8.0
-                    while time.time() < nav_deadline:
-                        if _click_process_menu_program("전표입력") or _click_visible_voucher_text():
-                            navigated = True
-                            break
-                        time.sleep(0.45)
+                    if not navigated:
+                        nav_deadline = time.time() + 6.0
+                        while time.time() < nav_deadline:
+                            if _click_process_menu_program("전표입력") or _click_visible_voucher_text():
+                                navigated = True
+                                break
+                            time.sleep(0.22)
                 except Exception:
                     logging.exception("Failed during 회계 -> [ESS] 회계 -> 전표입력 navigation")
 
@@ -790,7 +823,7 @@ class ErpBrowserManager:
             while not final_diag.get("main_voucher_found") and time.time() < voucher_deadline:
                 if not self._pump_page_alive_unlocked(erp_page):
                     return _aborted_closed()
-                time.sleep(0.6)
+                time.sleep(0.28)
                 final_diag = inspect_context(self._context)
 
             if focus_ui_after and final_diag.get("main_voucher_found") and self._ui_page is not None and not self._ui_page.is_closed():

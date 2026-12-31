@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -17,6 +18,9 @@ def get_resource_root() -> Path:
 
 def get_runtime_root() -> Path:
     """Writable folder where the user launched the app (.exe folder or erp_auto/ dev folder)."""
+    orig_dir = os.environ.get("IMT_ORIG_EXE_DIR", "").strip()
+    if orig_dir:
+        return Path(orig_dir).resolve()
     if is_frozen():
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent

@@ -22,15 +22,8 @@ from core.credentials import (
     load_credentials,
     save_credentials,
 )
-from core.excel_importer import import_excel_bytes
 from core.models import FillVoucherRequest, SettlementDraft
 from core.paths import get_resource_root
-from core.pdf_service import (
-    build_output_paths,
-    html_to_pdf_bytes,
-    merge_pdfs,
-    render_settlement_html,
-)
 from core.preferences import (
     load_preferences,
     remove_recent_project,
@@ -184,6 +177,8 @@ def api_calculate(draft: SettlementDraft) -> dict[str, Any]:
 
 @app.post("/api/import-excel")
 async def api_import_excel(file: UploadFile = File(...)) -> dict[str, Any]:
+    from core.excel_importer import import_excel_bytes
+
     raw = await file.read()
     prefs = load_preferences()
     try:
@@ -199,12 +194,16 @@ async def api_import_excel(file: UploadFile = File(...)) -> dict[str, Any]:
 
 @app.post("/api/pdf/preview", response_class=HTMLResponse)
 def api_pdf_preview(draft: SettlementDraft) -> str:
+    from core.pdf_service import render_settlement_html
+
     calc = calculate_settlement(draft)
     return render_settlement_html(draft, calc)
 
 
 @app.post("/api/pdf/preview-doc")
 def api_pdf_preview_doc(draft: SettlementDraft, request: Request, native: bool = False) -> dict[str, Any]:
+    from core.pdf_service import render_settlement_html
+
     calc = calculate_settlement(draft)
     html = render_settlement_html(draft, calc)
     token = secrets.token_urlsafe(8)
@@ -244,6 +243,8 @@ async def api_pdf_generate(
     files: list[UploadFile] = File(default=[]),
 ) -> dict[str, Any]:
     try:
+        from core.pdf_service import build_output_paths, merge_pdfs, render_settlement_html
+
         draft = SettlementDraft.model_validate_json(draft_json)
         calc = calculate_settlement(draft)
         prefs = save_preferences(
@@ -475,6 +476,8 @@ async def api_erp_prepare_approval(
     """
     ephemeral_pdf: Path | None = None
     try:
+        from core.pdf_service import build_output_paths, merge_pdfs, render_settlement_html
+
         draft = SettlementDraft.model_validate_json(draft_json)
         calc = calculate_settlement(draft)
 
@@ -488,6 +491,8 @@ async def api_erp_prepare_approval(
 
         generated_notice = ""
         if pdf_to_attach is None:
+            from core.pdf_service import build_output_paths, merge_pdfs, render_settlement_html
+
             html = render_settlement_html(draft, calc)
             settlement_pdf = await asyncio.to_thread(browser_mgr.render_pdf_bytes, html)
             attachments: list[tuple[str, bytes]] = []
